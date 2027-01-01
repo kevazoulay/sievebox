@@ -214,7 +214,7 @@ test("the README counts the tests and the label words as the code does", () => {
     readFile(`test/${file}`).split("\n").filter((line) => line.startsWith("test(")).length;
   const tests = files.filter((file) => file.endsWith("_test.mjs")).reduce((n, file) => n + testsIn(file), 0);
   ok(
-    PAGES.includes(`\n${tests} tests, with invented data only.`),
+    PAGES.includes(`\n${tests} tests, with fake data only.`),
     `the README does not say "${tests} tests"`,
   );
   const words = LABELS.length;

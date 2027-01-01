@@ -2,9 +2,9 @@
 
 ## What I measured
 
-These numbers come from the tests. The tests run the server and the hook with the same commands that the agent uses. **They are not a measure of a full agent session.** The numbers count what the agent reads. They do not count the script that it writes.
+These numbers come from the tests. The tests run the server and the hook with the same commands that the agent uses. **They are not a measure of a full agent session.** The numbers count what the agent reads. They do not count the script that it writes. The README also gives the first line in tokens: an estimate, with 4 characters for one token.
 
-| Test, all with invented data | At the source | Read by the agent |
+| Test, all with fake data | At the source | Read by the agent |
 |---|---|---|
 | A door: demo API, 1,000 deals, 10 pages | 362,478 characters | under 250 characters |
 | A connector: demo, 1,000 deals, 10 pages | 363,126 characters | 3,096 |

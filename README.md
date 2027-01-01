@@ -11,9 +11,10 @@
 
 sievebox is a small MCP server for coding agents: Claude Code, Codex, OpenCode. Your agent stops reading lists. It writes a short script, a closed box runs the script on your sources, and only the answer comes back.
 
-- **Fewer tokens.** In the demo below, the source holds 362,478 characters of records. The agent reads under 250 characters.
+- **Fewer tokens.** In the demo below, the source holds 362,478 characters of records: about 90,000 tokens, at 4 characters per token. The agent reads under 250 characters: about 60 tokens.
 - **Any source.** An API or a database is a "door": one small file. Your agent writes it from the documentation of the API.
-- **A closed box.** The script has no files, no network and no keys. It reaches a source only through its door, and a door asks only what it lists.
+- **A closed box.** The script has no files, no network and no keys. It reaches a source only through its door, and a door only allows the reads that it lists.
+- **Your other MCP servers too.** In Claude Code, sievebox also catches a big list from an MCP server that has no door: [docs/connectors.md](docs/connectors.md).
 
 ## Install
 
@@ -28,9 +29,13 @@ You need [Deno](https://deno.com) 2 (`brew install deno`).
 
 **Codex and OpenCode.** Clone this repository, and add `sievebox.sh` as a local MCP server. I did not run it there yet.
 
+Codex:
+
 ```sh
 codex mcp add sievebox -- /path/to/sievebox/sievebox.sh
 ```
+
+OpenCode, in `opencode.json`:
 
 ```json
 { "mcp": { "sievebox": { "type": "local", "command": ["/path/to/sievebox/sievebox.sh"] } } }
@@ -38,7 +43,7 @@ codex mcp add sievebox -- /path/to/sievebox/sievebox.sh
 
 ## Try it in two minutes
 
-The repository has an API with 1,000 invented deals. It runs on your machine only, and it needs no key.
+The repository has an API with 1,000 fake deals. It runs on your machine only, and it needs no key.
 
 ```sh
 git clone https://github.com/kevazoulay/sievebox && cd sievebox
@@ -73,19 +78,19 @@ The door is saved, and it is closed. **Only you can open a door.** The agent giv
 "SIEVEBOX_ALLOW": "pipedrive@3e5849e29c40c7819cbd3c9d18a4eea6"
 ```
 
-Then you start the agent again. The key never goes in the chat. If the door changes, its pass changes, and the door is closed again.
+Then you start the agent again. The key never goes in the chat. A pass ends with a SHA-256 fingerprint of the door: where it leads, which key and fixed headers it sends, what it reads, and its line `about`. If one of them changes, the pass changes, and the door is closed again.
 
 Five doors are ready: `demo`, `museum`, `pipedrive`, `hubspot` and `meta_ads`. A database is a door too. More in [docs/doors.md](docs/doors.md).
 
 ## How it works
 
 ```
-agent ──one script──▶ box ──a question──▶ desk ──▶ door ──▶ your source
-                       no permission       checks    one host, one key
+agent ──one script──▶ box ──a request──▶ desk ──▶ door ──▶ your source
+                       no permission      checks    one host, one key
 ```
 
 - **The box** runs the script. It has no permission at all.
-- **The desk** checks each question of the script: is it a read that the door lists?
+- **The desk** checks each request from the script: is it a read that the door lists?
 - **A door** is a process of its own. It can reach one host with one key, read one SQLite file, or start one program.
 
 One script can read several sources and join them. After each result comes a note. It says when a list is not complete:
@@ -95,16 +100,14 @@ One script can read several sources and join them. After each result comes a not
 (read demo: 1,000 records in 10 answers)
 ```
 
-In Claude Code, sievebox also catches the big results of a connector that has no door: [docs/connectors.md](docs/connectors.md).
-
 ## Safety
 
 - The script runs in a Deno process with no permission: no files, no network, no environment variables, no programs.
-- A door asks only what it lists, and it refuses the usual ways to write. Give it a key that can only read.
+- A door only allows the reads that it lists, and it refuses the usual ways to write. Give it a key that can only read.
 - An agent can save a door, but it cannot open one.
 - It is not a virtual machine, and nobody has audited this code.
 
-The details: [what is safe, and what is not](docs/safety.md), and [what I measured, and the limits](docs/limits.md).
+The details: [what is safe, and what is not](docs/safety.md). The numbers: [what I measured, and the limits](docs/limits.md).
 
 ## Tests
 
@@ -112,7 +115,7 @@ The details: [what is safe, and what is not](docs/safety.md), and [what I measur
 deno test -A test/
 ```
 
-157 tests, with invented data only. Stop the demo API first: one test starts its own on port 8787.
+157 tests, with fake data only. Stop the demo API first: one test starts its own on port 8787.
 
 ## License
 

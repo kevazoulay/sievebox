@@ -976,6 +976,13 @@ test("the demo: a door to an API on this machine. The source holds 363,126 chara
         readme.includes(`| ${characters.toLocaleString("en-US")} characters | under 250 characters |`),
       "the README must say what the agent reads through a door",
     );
+    // The README gives this count in tokens too: an estimate, with 4 characters for one token.
+    const source = characters.toLocaleString("en-US"),
+      tokens = (Math.round(characters / 40_000) * 10_000).toLocaleString("en-US");
+    ok(
+      readme.includes(`${source} characters of records: about ${tokens} tokens, at 4 characters per token`),
+      `the README must say "about ${tokens} tokens" for the demo door`,
+    );
     await server.close();
   } finally {
     demo.kill("SIGKILL");
