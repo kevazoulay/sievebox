@@ -93,7 +93,7 @@ agent ──one script──▶ box ──a request──▶ desk ──▶ door
 - **The desk** checks each request from the script: is it a read that the door lists?
 - **A door** is a process of its own. It can reach one host with one key, read one SQLite file, or start one program.
 
-One script can read several sources and join them. After each result comes a note. It says when a list is not complete:
+One script can read several sources and join them. After each result comes a note. It says when the source shows that a list is not complete:
 
 ```
 {"Demo":58,"Negotiation":48,"Qualified":62,"Proposal":58}
@@ -115,7 +115,7 @@ The details: [what is safe, and what is not](docs/safety.md). The numbers: [what
 deno test -A test/
 ```
 
-159 tests, with fake data only. Stop the demo API first: one test starts its own on port 8787.
+171 tests, with fake data only. Stop the demo API first: one test starts its own on port 8787.
 
 ## License
 

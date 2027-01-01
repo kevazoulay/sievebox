@@ -38,9 +38,9 @@ function instructions() {
 
 const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
 
-async function callTool(name, input) {
+async function callTool(name, input, signal) {
   if (!Object.hasOwn(tools, name)) throw new Error(`No tool "${name}"`);
-  const text = await tools[name].call(input);
+  const text = await tools[name].call(input, signal);
   if (name === "door") {
     await findSources();
     // the text of "run" names the sources
@@ -50,20 +50,28 @@ async function callTool(name, input) {
 }
 
 /** The result of a tool, or its error as a text that the agent can read. */
-async function resultOf(params) {
+async function resultOf(params, signal) {
   const result = (text, isError) => ({ content: [{ type: "text", text }], isError });
   try {
-    return result(await callTool(params?.name, params?.arguments ?? {}), false);
+    return result(await callTool(params?.name, params?.arguments ?? {}, signal), false);
   } catch (error) {
     return result(`Error: ${error?.message}`.slice(0, 2500), true);
   }
 }
 
+// The server uses only what every version of the protocol has: tools. So it speaks each version from the
+// first one to its own, and it gives back the version of the agent when that is one of them. For any other
+// one it gives its own, as the protocol says: for a newer version, and for what is not a text.
+const FIRST_VERSION = "2024-11-05", MY_VERSION = "2025-06-18";
+const isDate = (asked) => typeof asked === "string" && /^\d{4}-\d\d-\d\d$/.test(asked);
+const versionFor = (asked) =>
+  isDate(asked) && asked >= FIRST_VERSION && asked <= MY_VERSION ? asked : MY_VERSION;
+
 const methods = {
   "initialize": (params) => ({
-    protocolVersion: params?.protocolVersion ?? "2025-06-18",
+    protocolVersion: versionFor(params?.protocolVersion),
     capabilities: { tools: { listChanged: true } },
-    serverInfo: { name: "sievebox", version: "0.5.2" },
+    serverInfo: { name: "sievebox", version: "0.5.3" },
     instructions: instructions(),
   }),
   "ping": () => ({}),
@@ -71,10 +79,22 @@ const methods = {
   "tools/call": resultOf,
 };
 
+const calls = new Map(); // the requests that did not end yet: the agent can stop one
+
 async function answer({ id, method, params }) {
-  if (id === undefined) return; // a notification needs no answer
-  if (Object.hasOwn(methods, method)) send({ id, result: await methods[method](params) });
-  else send({ id, error: { code: -32601, message: `No method ${method}` } });
+  if (method === "notifications/cancelled") return calls.get(params?.requestId)?.abort();
+  if (id === undefined) return; // another notification needs no answer
+  if (!Object.hasOwn(methods, method)) {
+    return send({ id, error: { code: -32601, message: `No method ${method}` } });
+  }
+  const call = new AbortController();
+  calls.set(id, call);
+  try {
+    const result = await methods[method](params, call.signal);
+    if (!call.signal.aborted) send({ id, result }); // the agent waits for no answer to a call that it stopped
+  } finally {
+    calls.delete(id);
+  }
 }
 
 async function stop() {
@@ -91,5 +111,8 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]) {
     Deno.addSignalListener(signal, stop);
   } catch { /* not on this system */ }
 }
-for await (const message of messages(Deno.stdin.readable, { most: 2e7 })) answer(message).catch(() => {});
+for await (const message of messages(Deno.stdin.readable, { most: 2e7 })) {
+  // in the version of March 2025, an agent can send several messages as one list
+  for (const one of [message].flat()) answer(one).catch(() => {});
+}
 await stop(); // the agent closed the pipe

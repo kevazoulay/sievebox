@@ -122,6 +122,21 @@ test("the server speaks MCP, and a bad message does not stop it", async () => {
     readJson(".claude-plugin/plugin.json").version,
   );
   same(hello.result.capabilities, { tools: { listChanged: true } });
+  // A version that this server speaks comes back as it is. For any other one, the server gives its own: a
+  // version that never was, a newer one, and what is not a text.
+  const mine = "2025-06-18";
+  for (
+    const [asked, given] of [
+      ["2025-03-26", "2025-03-26"],
+      ["1999-01-01", mine],
+      ["banana", mine],
+      ["2099-12-31", mine],
+      [["2025-03-26"], mine],
+      [{ toString: 1 }, mine],
+    ]
+  ) {
+    same((await mcp.ask("initialize", { protocolVersion: asked })).result.protocolVersion, given);
+  }
   // By default Claude Code shows a tool by its name only, until Claude loads it. These two sentences are what
   // Claude reads in each session.
   ok(
@@ -149,6 +164,14 @@ test("the server speaks MCP, and a bad message does not stop it", async () => {
       "",
     ]
   ) await mcp.write(line);
+  // in the version of March 2025, an agent can send several messages as one list
+  const both = ["b1", "b2"].map((id) => new Promise((done) => mcp.waiting.set(id, done)));
+  await mcp.write(JSON.stringify(["b1", "b2"].map((id) => ({ jsonrpc: "2.0", id, method: "ping" }))));
+  const late = new Promise((done) => setTimeout(done, 3000, []));
+  same((await Promise.race([Promise.all(both), late])).map(({ id, result }) => [id, result]), [["b1", {}], [
+    "b2",
+    {},
+  ]]);
   same((await mcp.ask("resources/list", {})).error.code, -32601);
   ok((await mcp.ask("tools/call", { name: "constructor", arguments: {} })).result.isError);
   ok((await mcp.ask("tools/call", {})).result.isError);
@@ -207,6 +230,23 @@ test("a script is quick", async () => {
   console.log(`one script: ${time} ms (median of 7)`);
   ok(time < 500, `one script took ${time} ms`);
   await mcp.close();
+});
+
+test("the server lives when its data folder disappears", async () => {
+  const data = fresh(false), home = new URL("../src/lib/home.mjs", import.meta.url).href;
+  const code = `import * as home from ${JSON.stringify(home)};
+    home.open();
+    home.beat();
+    Deno.removeSync(${JSON.stringify(data)}, { recursive: true });
+    home.beat();
+    console.log(home.alive() ? "it beats again" : "no beat");`;
+  const { code: status, stdout } = await new Deno.Command(Deno.execPath(), {
+    args: ["eval", code],
+    clearEnv: true,
+    env: { HOME: Deno.env.get("HOME"), SIEVEBOX_DATA: data, NO_COLOR: "1" },
+    stderr: "null",
+  }).output();
+  same([status, new TextDecoder().decode(stdout).trim()], [0, "it beats again"]);
 });
 
 test("the tests of the lab are skipped on a machine that has no Docker", async () => {

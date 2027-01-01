@@ -88,7 +88,7 @@ I ran the real programs: psql 17.12, mysql 8.4.13, mariadb 11.4.14, clickhouse 2
 
 `sources.pipedrive.all("/api/v2/deals")` gives every record of a list, all its pages. A list that does not end after 100,000 records or 500 pages is an error, because a part of a list looks like the whole list: `all(path, params, { max: 1000 })` takes the first records only. A list that turns its pages by an offset or by a page number ends at an empty page: if the source gives an error there, write the loop with `get()`. One script can read several sources and join them: the deals of a CRM with the rows of a database. `describe(records)` shows the fields with masked values, so the agent learns a source without reading it.
 
-The server uses an answer of a source again for ten minutes: the next script does not ask the source again. If a script reads one page of ten, the note says: "NOT COMPLETE: the last answer of /deals said that more pages exist".
+The server uses an answer of a source again for ten minutes: the next script does not ask the source again. If a script reads one page of ten, the note says: "NOT COMPLETE: the last answer of /deals said that more pages exist". If a script catches an error and goes on, the note counts it: "1 question got an error". If more records came than the source counts, it says: "SOME RECORDS CAN COME TWICE".
 
 ## The pass
 

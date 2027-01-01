@@ -1,6 +1,7 @@
 // The desk stands between the box and the doors. A script asks the desk.
 // The desk checks that the door allows the question, and answers from its memory when it can.
 // If not, it starts the process of the door and passes the question on.
+import { checkParams } from "../guards/params.mjs";
 import { allows } from "../guards/path.mjs";
 import { guard } from "../guards/query.mjs";
 import { asksToWrite, writes } from "../guards/write.mjs";
@@ -8,14 +9,13 @@ import { ENVIRONMENT, KEEP_OUT } from "../lib/env.mjs";
 import { plain } from "../lib/json.mjs";
 import { count } from "../lib/numbers.mjs";
 import { start } from "../lib/pipe.mjs";
-import { hasMore } from "../records/around.mjs";
-import { recordsIn } from "../records/records.mjs";
 import { list, noDoor } from "./files.mjs";
 import { MOST_TIME } from "./limits.mjs";
 import { recall, remember } from "./memory.mjs";
 import { isOpen, mustRead, pass } from "./pass.mjs";
 import { rowOf } from "./programs.mjs";
 import { kindOf } from "./schema.mjs";
+import { addTo, newTally } from "./tally.mjs";
 
 const PROCESS = new URL("process.mjs", import.meta.url).href;
 
@@ -85,6 +85,7 @@ function questionOf(door, { method, path, params, body, query }) {
     return { query };
   }
   const verb = method === "POST" ? "POST" : "GET";
+  checkParams(params);
   if (writes(body) || asksToWrite(params)) {
     throw new Error(
       `The door "${door.name}" only reads: a mutation writes, and a parameter that changes the method too.`,
@@ -99,7 +100,7 @@ function questionOf(door, { method, path, params, body, query }) {
   return {
     method: verb,
     path,
-    ...(plain(params) ? { params } : {}),
+    ...(params ? { params } : {}),
     ...(body === undefined ? {} : { body }),
   };
 }
@@ -126,29 +127,23 @@ function publicOf(door) {
 
 // ---------------------------------------------------------------- one run
 
-/** How much was read from one door, how old it is, and if the last answer of a list said "more". */
-const newTally = () => ({ answers: 0, records: 0, oldest: null, more: new Map() });
-function addTo(tally, question, answer, savedAt) {
-  tally.answers++;
-  if (savedAt) tally.oldest = Math.min(tally.oldest ?? savedAt, savedAt);
-  const found = "body" in answer ? recordsIn(answer.body) : null;
-  if (!found) return;
-  tally.records += found.rows.length;
-  tally.more.set(question.path ?? "query", hasMore(found.rest).more === true);
-}
-
 const MOST_QUESTIONS = 1000;
 
 /** The desk of one run: its doors, and what was read from each one (`tallies`). */
 export function newDesk() {
   const doors = new Map(list().map((door) => [door.name, door])), running = new Map(), tallies = new Map();
-  let asked = 0;
+  let asked = 0, isClosed = false;
 
   async function ask(request) {
     const door = doors.get(request?.door);
-    if (!door) {
-      return { error: noDoor(request?.door, [...doors.keys()]) };
-    }
+    if (!door) return { error: noDoor(request?.door, [...doors.keys()]) };
+    if (!tallies.has(door.name)) tallies.set(door.name, newTally());
+    const tally = tallies.get(door.name), answer = await answerOf(door, request, tally);
+    if ("error" in answer) tally.failed++; // a script can catch it, and go on with less
+    return answer;
+  }
+
+  async function answerOf(door, request, tally) {
     if (++asked > MOST_QUESTIONS) {
       return { error: `A script can ask ${count(MOST_QUESTIONS)} questions at most.` };
     }
@@ -161,14 +156,17 @@ export function newDesk() {
     }
     // The pass is in the key of the memory: a door that changed does not answer with what the old door read.
     const key = JSON.stringify([await pass(door), question]), kept = request.fresh ? null : recall(key);
-    let answer = kept && { body: kept.body };
+    let answer = kept?.answer;
     if (!answer) {
+      // A desk that is closed starts no door: its call ended while this question waited.
+      if (isClosed) return { error: `The door "${door.name}" stopped.` };
       if (!running.has(door.name)) running.set(door.name, startDoor(door));
       answer = await running.get(door.name).ask(question);
-      if ("body" in answer) remember(key, answer.body);
+      if (!("body" in answer)) return answer;
+      remember(key, answer);
     }
-    if (!tallies.has(door.name)) tallies.set(door.name, newTally());
-    addTo(tallies.get(door.name), question, answer, kept?.at);
+    // all() names its list: the link of a next page holds parameters of its own.
+    addTo(tally, door, plain(request.list) ? request.list : question, key, answer, kept?.at);
     return answer;
   }
 
@@ -177,6 +175,7 @@ export function newDesk() {
     tallies,
     doors: [...doors.values()].map(publicOf),
     close() {
+      isClosed = true;
       for (const door of running.values()) door.end();
     },
   };

@@ -1,5 +1,5 @@
 // The box is closed. Each script here tries to get out, or to break the server.
-import { exists, fresh, ok, PAGES, post, same, Server, stillRuns, tableOf, test } from "./lib.mjs";
+import { exists, fresh, ok, PAGES, post, same, Server, stillRuns, tableOf, test, until } from "./lib.mjs";
 import { messages, start } from "../src/lib/pipe.mjs";
 
 const data = fresh(), other = fresh();
@@ -69,6 +69,11 @@ const fine = {
   "result = new Map([['a', 1]])": '{"a":1}',
   "result = new Set(rows.map(r => r.v.length))": "[50]",
   "result = { sum: rows.reduce((n, r) => n + r.missing, 0) }": '{"sum":"NaN"}',
+  "result = { id: 12345678901234567890n, small: 5n }": '{"id":"12345678901234567890","small":5}',
+  "result = { won: 3, lost: undefined }": '{"won":3,"lost":null}',
+  "result = { won: 3, format: (n) => n }": '{"won":3,"format":null}',
+  "result = { at: new Date(0), size: new Number(5) }": '{"at":"1970-01-01T00:00:00.000Z","size":5}',
+  "class Deal { id = 7n; note; } result = { deal: new Deal() }": '{"deal":{"id":7,"note":null}}',
   "result = Object.keys(tables).length": "2",
   "result = [around.length, rows.around === around, tables[Object.keys(tables)[1]].around.length, JSON.stringify(rows).includes('around')]":
     "[1,true,1,false]",
@@ -104,6 +109,39 @@ test("a script that never ends is stopped, and the server lives", async () => {
     "the server does not answer after the attacks",
   );
   await server.close();
+});
+
+test("a result that JSON would empty is an error: an await is missing", async () => {
+  const server = new Server(data);
+  const wrong = {
+    "result = { won: Promise.resolve(3) }":
+      'Error: "won" holds a promise, and JSON would make it {}: an await is missing.',
+    "result = [1, 2].map(async (n) => n)": 'Error: "0" holds a promise',
+    "result = { filter: new URLSearchParams('a=1') }":
+      'Error: "filter" holds a value of the class URLSearchParams, and JSON would make it {}: give its text or ' +
+      "its fields.",
+    "result = new URLSearchParams('a=1')": "Error: result holds a value of the class URLSearchParams",
+    "result = { failed: new Error('no') }": 'Error: "failed" holds a value of the class Error',
+  };
+  for (const [code, error] of Object.entries(wrong)) {
+    const answer = await server.run([table], code);
+    ok(answer.startsWith(error), `${code}: ${answer}`);
+  }
+  await server.close();
+});
+
+test("a call that the agent stops ends at once, and the server lives", async () => {
+  const server = new Server(data), box = () => stillRuns("box/inside.mjs");
+  // the loop ends by itself: if this test fails, it leaves no box behind
+  const loop = "const end = Date.now() + 6000; while (Date.now() < end); result = 1";
+  const stopped = server.ask("tools/call", { name: "run", arguments: { code: loop } });
+  const call = { requestId: server.id };
+  ok(await until(box), "the script did not start");
+  await server.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: call }));
+  ok(await until(async () => !(await box()), 3000), "the script still runs after the agent stopped its call");
+  ok((await server.run([table], "result = rows.length")).startsWith("200"));
+  await server.close();
+  same(await stopped, { closed: true }); // the agent waits for no answer to a call that it stopped
 });
 
 test("a normal script gets its answer", async () => {

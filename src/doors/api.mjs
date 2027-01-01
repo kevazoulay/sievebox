@@ -1,5 +1,6 @@
 // An API on the web: the request with the key of the door, and the answer with no key in it.
 import { clean, cleanAll, formsOf, isTooShort, SHORTEST } from "../guards/key.mjs";
+import { pairsOf } from "../guards/params.mjs";
 import { env, ENVIRONMENT, KEEP_OUT } from "../lib/env.mjs";
 import { json } from "../lib/json.mjs";
 import { sleep } from "../lib/time.mjs";
@@ -22,10 +23,7 @@ function wrongKey(door, secret) {
 /** The address and the options of a request. The key goes where the door says. */
 function requestOf(door, secret, { method = "GET", path, params, body }) {
   const at = new URL(door.url + path);
-  for (const [name, value] of Object.entries(params ?? {})) {
-    if (value === undefined || value === null) continue;
-    at.searchParams.set(name, Array.isArray(value) ? value.join(",") : String(value));
-  }
+  for (const [name, text] of pairsOf(params)) at.searchParams.set(name, text);
   const headers = { accept: "application/json", ...door.headers }; // the fixed headers first: the key wins
   if (door.key?.in === "header") headers[door.key.name] = secret;
   if (door.key?.in === "bearer") headers.authorization = `Bearer ${secret}`;
@@ -41,11 +39,15 @@ function requestOf(door, secret, { method = "GET", path, params, body }) {
   }];
 }
 
-/** Asks the source. When it says "slow down", waits and asks again, three times at most. */
+/**
+ * Asks the source. When it says "slow down", waits and asks again, three times at most. The same for a GET
+ * when a gateway failed. Not for a POST: the source can have done it already.
+ */
 async function fetchSlowly(at, options) {
+  const again = options.method === "GET" ? [429, 502, 503, 504] : [429, 503];
   for (let tries = 0;; tries++) {
     const answer = await fetch(at, { ...options, signal: AbortSignal.timeout(30_000) });
-    if (![429, 503].includes(answer.status) || tries === 3) return answer;
+    if (!again.includes(answer.status) || tries === 3) return answer;
     const wait = Number(answer.headers.get("retry-after") ?? NaN);
     await answer.body?.cancel();
     await sleep(1000 * Math.min(10, Number.isNaN(wait) ? tries + 1 : wait));
@@ -54,7 +56,24 @@ async function fetchSlowly(at, options) {
 
 const failed = (answer, said) => ({ error: `The source answered ${answer.status}. ${quoted(said)}` });
 
-/** A question to an API. The answer comes back as JSON, with no key in it. */
+/**
+ * A source can name its next page in a header, as GitHub does: Link: <address>; rel="next". An address can
+ * hold any text, so it goes away first. A relation can hold several words: only the word "next" counts. Sentry
+ * names a next page on its last page too, and it says there that this page is empty: results="false".
+ */
+function saysNext(answer) {
+  const links = (answer.headers.get("link") ?? "").replace(/<[^>]*>/g, "").split(",");
+  return links.some((link) => {
+    const words = /;\s*rel\s*=\s*("[^"]*"|[^\s;]+)/i.exec(link)?.[1] ?? "";
+    return words.replace(/["']/g, "").toLowerCase().split(/\s+/).includes("next") &&
+      !/results="false"/i.test(link);
+  });
+}
+
+/**
+ * A question to an API. The answer comes back as JSON, with no key in it. `more`: a header says that a next
+ * page exists. Only this sign leaves the door: the address in the header can hold the key.
+ */
 export async function askApi(door, question) {
   const secret = door.key ? env(door.key.env).trim() : null;
   const wrong = door.key ? wrongKey(door, secret) : null;
@@ -79,5 +98,6 @@ export async function askApi(door, question) {
     return { body: said };
   }
   const body = cleanAll(read[0], forms);
-  return answer.ok ? { body } : failed(answer, clean(JSON.stringify(body), forms));
+  if (!answer.ok) return failed(answer, clean(JSON.stringify(body), forms));
+  return saysNext(answer) ? { body, more: true } : { body };
 }

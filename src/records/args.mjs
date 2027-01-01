@@ -33,17 +33,15 @@ const TAILS = [
   String.raw`offset\s+(?<offset>\d+)(?:\s+limit\s+(?<limit>\d+))?`,
 ].map((form) => new RegExp(String.raw`\s+${form}\s*;?\s*$`, "i"));
 
-/** Where the tail of a query starts, and what it says. `limit` and `offset` are texts, or undefined. */
-function tailOf(query) {
-  for (const form of TAILS) {
-    const found = form.exec(query);
-    if (found) return { at: found.index, limit: found.groups.limit, offset: found.groups.offset };
-  }
-  return null;
+/** A query without its tail, and what the tail says: `limit` and `offset` are texts, or undefined. */
+function cutTail(query) {
+  const text = query.replace(/\s+/g, " ").trim(); // also because a long run of spaces would take the forms minutes
+  const found = TAILS.map((form) => form.exec(text)).find(Boolean);
+  return found ? { ...found.groups, text: text.slice(0, found.index) } : { text };
 }
 
 /** A query that sets its own LIMIT: "done" then only says that this slice is whole. */
-export const hasOwnLimit = (args) => Object.values(args).some((v) => isQuery(v) && tailOf(v)?.limit);
+export const hasOwnLimit = (args) => Object.values(args).some((v) => isQuery(v) && cutTail(v).limit);
 
 // ---------------------------------------------------------------- all the arguments
 
@@ -61,10 +59,10 @@ export function flat(args) {
         out.set(`${key}.${inner}`, { v: x, name: innerName, top: WRAP.has(name) });
       }
     } else if (isQuery(v)) {
-      const tail = tailOf(v), body = tail ? v.slice(0, tail.at) : v;
-      out.set(key, { v: body.replace(/\s+/g, " ").trim(), name, top: true });
+      const { text, ...tail } = cutTail(v);
+      out.set(key, { v: text, name, top: true });
       for (const part of ["limit", "offset"]) {
-        if (tail?.[part]) out.set(`${key} ${part}`, { v: Number(tail[part]), name: part, top: true });
+        if (tail[part]) out.set(`${key} ${part}`, { v: Number(tail[part]), name: part, top: true });
       }
     } else out.set(key, { v, name, top: true });
   }

@@ -1,9 +1,13 @@
 // Runs inside the box. It has only what it gets here: the code, the records, and a way to ask the doors.
-import { plain, unpacked } from "../lib/json.mjs";
+import { checkParams } from "../guards/params.mjs";
+import { literal, plain, unpacked, whole } from "../lib/json.mjs";
 import { count } from "../lib/numbers.mjs";
 import { messages, say } from "../lib/pipe.mjs";
+import { hasMore, saysError } from "../records/around.mjs";
 import { fieldsOf } from "../records/fields.mjs";
-import { recordsIn } from "../records/records.mjs";
+import { follow } from "../records/link.mjs";
+import { isNumbered } from "../records/paging.mjs";
+import { idsOf, recordsIn } from "../records/records.mjs";
 
 const input = messages(Deno.stdin.readable);
 const { code, tables: given, doors } = (await input.next()).value;
@@ -21,43 +25,34 @@ let asked = 0;
 function ask(question) {
   const id = ++asked;
   return new Promise((done, fail) => {
+    checkParams(question.params);
+    // What a script sends is made simple first, as its result is: a Set goes as a list, a promise is an error.
+    say({ ask: { id, ...JSON.parse(JSON.stringify(question, sent)) } });
     waiting.set(id, (answer) => "error" in answer ? fail(new Error(answer.error)) : done(answer.body));
-    say({ ask: { id, ...question } });
   });
 }
 
-const at = (value, path) => path.split(".").reduce((x, key) => x?.[key], value);
+/** The object that holds a field, and the name of the field there. A name can hold a dot: "@odata.nextLink". */
+function holderOf(value, path) {
+  const [name, ...rest] = path.split(".");
+  if (!rest.length || Object.hasOwn(value ?? {}, path)) return [value, path];
+  return holderOf(value?.[name], rest.join("."));
+}
 
 const listAt = (body, path) => unpacked(path.reduce((x, key) => unpacked(x)?.[key], body));
 
-/**
- * The mark is the whole address of the next page. It must stay in the door. The parts of the two addresses
- * are compared, and not their texts: https://api.example.com.evil.net starts with https://api.example.com.
- */
-function follow(door, mark) {
-  const home = new URL(door.url), link = new URL(String(mark), door.url + "/");
-  const start = home.pathname.replace(/\/$/, "");
-  if (link.origin !== home.origin || !link.pathname.startsWith(`${start}/`)) {
-    throw new Error(`The next page of ${door.name} is at another address.`);
-  }
-  // A request holds one value for each parameter: a second value would be lost, and records with it.
-  const names = [...link.searchParams.keys()], twice = names.find((name, i) => names.indexOf(name) < i);
-  if (twice !== undefined) {
-    throw new Error(
-      `The next page of ${door.name} gives the parameter ${JSON.stringify(twice.slice(0, 40))} twice, and ` +
-        "all() cannot follow it. Write the loop with get().",
-    );
-  }
-  return { path: link.pathname.slice(start.length), params: Object.fromEntries(link.searchParams) };
-}
-
 /** The path and the parameters of the next page, or null when this page is the last one. */
-function turn(door, { path, params }, body, list) {
+function turn(door, { path, params }, body, list, mark) {
   const { next, send, link, offset, page, first } = door.pages;
   if (next) {
-    const mark = at(body, next);
-    if (mark === undefined || mark === null || mark === "" || mark === false) return null;
-    return link ? follow(door, mark) : { path, params: { ...params, [send]: mark } };
+    if (mark === null || mark === "" || mark === false) return null;
+    // Some sources give a mark on their last page too, and say beside it that no page comes after: has_more.
+    const { more, sure } = hasMore(holderOf(body, next)[0]);
+    if (sure && !more) return null;
+    if (!link) return { path, params: { ...params, [send]: mark } };
+    // A link can leave out what the script asked: "?page=2" in Laravel. A number holds none of it, a cursor can.
+    const to = follow(door, mark, path);
+    return isNumbered(to.params) ? { ...to, params: { ...params, ...to.params } } : to;
   }
   // Only an empty page is the last one. A short page can be a full one: the source gives 100 records at most,
   // and the script asked for 500.
@@ -67,29 +62,24 @@ function turn(door, { path, params }, body, list) {
 }
 
 /**
- * Says if a page comes twice: its first record, or its mark of the next page, was seen before. The pages then
- * do not turn the way the door says, and to go on would add the same records again and again.
+ * Says if a page comes twice. The pages then do not turn the way the door says, and to go on would add the
+ * same records again and again. A page is known by the ids of its records, and by its mark of the next page:
+ * none of the two comes twice in a list. When the ids do not tell the records apart, the page is compared whole
+ * with the page before it.
  */
 function pageCheck() {
-  const marks = new Set();
+  const pages = new Set(), marks = new Set();
   let before = null;
   return (list, mark) => {
-    const first = JSON.stringify(list[0] ?? null), known = JSON.stringify(mark);
-    const isTwice = (list.length > 0 && first === before) || (mark !== null && marks.has(known));
-    before = first;
+    const ids = idsOf(list), page = ids ?? JSON.stringify(list), known = JSON.stringify(mark);
+    const isSame = list.length > 0 && (page === before || (ids !== null && pages.has(ids)));
+    const isTwice = isSame || (mark !== null && marks.has(known));
+    pages.add(ids);
     marks.add(known);
+    before = page;
     return isTwice;
   };
 }
-
-/** A value that says something: not false, and not empty. */
-const holds = (value) => Boolean(value) && (typeof value !== "object" || Object.keys(value).length > 0);
-
-/** An answer with no record that says it failed: such a page is not the end of a list. */
-const saysError = (body) =>
-  plain(body) &&
-  (body.success === false || body.ok === false || /^(error|fail|failed)$/i.test(body.status) ||
-    holds(body.error) || holds(body.errors));
 
 // A list with no end would fill the memory of the box.
 const MOST_PAGES = 500, MOST_RECORDS = 100_000;
@@ -98,7 +88,7 @@ const MOST_PAGES = 500, MOST_RECORDS = 100_000;
  * Every record of a list, page after page, the way the door says that its pages turn.
  * `max`: the script wants the first records only.
  */
-async function all(door, path, params = {}, { max } = {}) {
+async function all(door, path, params, { max } = {}) {
   const pages = door.pages, out = [], comesTwice = pageCheck(), most = max ?? MOST_RECORDS;
   if (!pages) {
     throw new Error(
@@ -112,9 +102,12 @@ async function all(door, path, params = {}, { max } = {}) {
   // Where the list is. When the door does not say it, the first page shows it: a last page can hold one record
   // or none, and nothing tells there which list is the right one.
   let listPath = pages.list ? pages.list.split(".") : undefined;
-  let place = { path, params: { ...params } }, page = 0;
+  // The desk counts each list by itself, and the link of a next page holds parameters of its own: so all()
+  // names its list, with the path and the parameters of the script.
+  const asked = { path, params };
+  let place = { path, params: params ?? {} }, page = 0;
   for (; place && page < MOST_PAGES && out.length < most; page++) {
-    const body = await ask({ door: door.name, method: "GET", ...place });
+    const body = await ask({ door: door.name, method: "GET", ...place, list: asked });
     listPath ??= recordsIn(body)?.path;
     const found = listPath && listAt(body, listPath);
     const list = page > 0 && found === null ? [] : found; // some sources end with null and not with []
@@ -130,15 +123,18 @@ async function all(door, path, params = {}, { max } = {}) {
           "records: this is not the end of the list.",
       );
     }
-    if (comesTwice(list, pages.next ? at(body, pages.next) ?? null : null)) {
+    const [holder, name] = pages.next ? holderOf(body, pages.next) : [], mark = holder?.[name] ?? null;
+    if (comesTwice(list, mark)) {
+      if (!list.length) return out; // some sources end with an empty page that leads to itself
       throw new Error(
         `The source ${door.name} gave the same page twice at ${place.path}: ` +
-          `its pages do not turn the way the door says. Correct "pages" in the door.`,
+          'its pages do not turn the way the door says. Correct "pages" in the door. If this is a report, where ' +
+          "each page can hold the same ids, write the loop with get().",
       );
     }
     for (const record of list) out.push(record); // out.push(...list) fails over about 125,000 records
     if (max != null && out.length >= max) break; // the script has its records: the next page is not needed
-    place = turn(door, place, body, list);
+    place = turn(door, place, body, list, mark);
   }
   // A part of a list looks like the whole list. Only a script that gave `max`, and got it, asked for a part.
   if (place && (max == null || out.length < max)) {
@@ -185,12 +181,39 @@ function describe(records) {
   return out.join("\n");
 }
 
-/** JSON has no Map, no Set and no NaN. A Map would come back as {}, and that looks like an answer. */
-function simple(_, value) {
+/**
+ * JSON has no Map, no Set, no BigInt and no NaN: each one gets a form that JSON has. And JSON turns a
+ * promise, a URLSearchParams or an error into {}, which looks like an answer: that is an error here.
+ * `staysEmpty`: JSON sees no field in the value. What a field holds does not count.
+ */
+const staysEmpty = (value) => JSON.stringify(value, (name, field) => name === "" ? field : 0) === "{}";
+function simple(name, value) {
   if (value instanceof Map) return Object.fromEntries(value);
   if (value instanceof Set) return [...value];
-  if (typeof value === "bigint") return Number(value);
-  return typeof value === "number" && !Number.isFinite(value) ? String(value) : value;
+  if (typeof value === "bigint") return whole(value);
+  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
+  if (plain(value) && !literal(value) && staysEmpty(value)) {
+    const isPromise = value instanceof Promise, kind = value.constructor?.name || "with no name";
+    throw new Error(
+      `${name ? JSON.stringify(name) : "result"} holds ` +
+        (isPromise ? "a promise" : `a value of the class ${kind}`) + ", and JSON would make it {}: " +
+        (isPromise ? "an await is missing." : "give its text or its fields."),
+    );
+  }
+  return value;
+}
+
+/**
+ * In a result, a field with no value shows as null, and so does a field that holds a function. JSON would
+ * drop the field, and nothing would say so.
+ */
+const shown = (name, value) =>
+  value === undefined || (name !== "" && typeof value === "function") ? null : simple(name, value);
+
+/** What a script sends to a source. JSON would drop a function, and the filter that it stands for. */
+function sent(name, value) {
+  if (typeof value !== "function") return simple(name, value);
+  throw new Error(`${JSON.stringify(name)} holds a function, and JSON would drop it: call it.`);
 }
 
 /** Runs the code of the script as the body of a function, and returns what it put in `result`. */
@@ -213,7 +236,7 @@ let answer;
 try {
   const value = await runCode(sources, tables);
   if (value === undefined) answer = { error: "The code did not set result." };
-  else answer = { text: typeof value === "string" ? value : JSON.stringify(value, simple) ?? String(value) };
+  else answer = { text: typeof value === "string" ? value : JSON.stringify(value, shown) ?? String(value) };
 } catch (error) {
   // The server writes "Error: " before it. The name of another error, such as TypeError, helps the agent.
   answer = { error: error?.name === "Error" ? error.message : String(error) };

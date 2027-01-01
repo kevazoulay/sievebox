@@ -11,11 +11,11 @@ import { edgesOf, hasMore, isTroubled, marksOf, total } from "../records/around.
 import { fieldsOf } from "../records/fields.mjs";
 import { isCode } from "../records/mask.mjs";
 import { findRows, outside, reading } from "../records/records.mjs";
-import { flat, hasOwnLimit, sizeOf } from "./args.mjs";
+import { flat, hasOwnLimit, sizeOf } from "../records/args.mjs";
 import { cardOfFields, cardOfRecords, OUR_TOOLS } from "./card.mjs";
 import { dictionary } from "./dictionary.mjs";
 import { note } from "./log.mjs";
-import { isFirstPage, placeOf, startOf } from "./paging.mjs";
+import { isFirstPage, placeOf, startOf } from "../records/paging.mjs";
 import { read, textsOf } from "./response.mjs";
 import { hasEnded } from "./session.mjs";
 import { addCall, dropPagesAfter, learnNames, namesOf, saveCall, tablesOf } from "./tables.mjs";

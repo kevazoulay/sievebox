@@ -81,6 +81,15 @@ export async function stillRuns(file) {
   return text(stdout).trim();
 }
 
+/** Waits until this is true, and says if it came true. */
+export async function until(isTrue, most = 5000) {
+  for (const end = Date.now() + most; Date.now() < end;) {
+    if (await isTrue()) return true;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  return false;
+}
+
 /**
  * One hook, with the command of hooks.json. `input` is the text that Claude Code sends. Returns all that it
  * printed.

@@ -8,8 +8,10 @@
 // And a mark counts only in an argument that the first call of the table did not have: the first page of a
 // search has no cursor. If the first call has `page: "home"`, then `page` is a filter in this tool, and
 // `page: "pricing"` is another search.
+import { sentAs } from "../guards/params.mjs";
 import { sorted } from "../lib/json.mjs";
-import { canBeId } from "../records/records.mjs";
+import { norm } from "../lib/text.mjs";
+import { canBeId } from "./records.mjs";
 import { flat, isIndex, isRange, isSize, sizeOf } from "./args.mjs";
 
 // ---------------------------------------------------------------- the names of the arguments
@@ -21,17 +23,17 @@ const ROW = new Set("offset pageoffset skip start startat startindex from after 
 const GROWS = new Set("limit pagelimit pagesize perpage maxresults".split(" "));
 // An argument that turns the page has one of these in its name.
 const TURNS =
-  /cursor|token|after|before|offset|page|start|skip|next|marker|continuation|scroll|bookmark|from|url|link/;
+  /cursor|token|after|before|until|offset|page|start|skip|next|marker|continu|scroll|bookmark|from|url|link/;
 // These names can only be a cursor. So a table can also start in the middle with one of them.
 const CURSOR = new Set([
   ..."cursor pagecursor startcursor nextcursor startingafter endingbefore bookmark".split(" "),
   ..."nexttoken nextpagetoken pagetoken continuationtoken skiptoken scrollid nextrecordsurl".split(" "),
+  ..."pageafter pagebefore".split(" "), // page[after]
 ]);
 // These can hold the id of a record.
 const KEYSET = new Set(
-  "cursor after before startingafter endingbefore startafter sinceid maxid afterid beforeid lastid".split(
-    " ",
-  ),
+  "cursor after before startingafter endingbefore startafter searchafter sinceid maxid afterid beforeid lastid"
+    .split(" "),
 );
 
 const DATE_OR_TIME = /^\d{4}-\d\d|^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|^\d{1,2}:\d\d|^\d{8,}$/;
@@ -135,6 +137,9 @@ function unitOf({ name }) {
   return ROW.has(name) ? "row" : null;
 }
 
+/** Do these parameters name their page with a number? */
+export const isNumbered = (params) => [...flat(params).values()].some((arg) => unitOf(arg) && isIndex(arg.v));
+
 /** The place of a number that goes on with the pages of the table, or null when it does not. */
 function countedPlace(table, call, { now, then }, mine, theirs) {
   const arg = now ?? then; // one of the two calls can be the first page, with no such argument
@@ -147,6 +152,58 @@ function countedPlace(table, call, { now, then }, mine, theirs) {
   if (!isOnGrid || Math.abs(to - from) / step > 500) return null; // 500 pages away: another search
   return { table, unit, order: now ? to : 0, first: !now, late: false };
 }
+
+// ---------------------------------------------------------------- the list that a call reads
+
+/**
+ * What a call reads. `filters`: its arguments as they are sent, without those that turn the page. `order`: the
+ * number of its page, or its offset; with none, it is the first page. `known`: the marks that the source gave for
+ * its next pages (`marks`), and the ids of the last records of its pages (`ids`).
+ * In a doubt an argument is a filter. Two lists are then counted apart, and a note can say "not complete" once
+ * too much. To take two lists for one is worse: the end of the second one would hide that the first one has more.
+ */
+export function listOf(args, known) {
+  const mine = flat(args), filters = [];
+  let order = 0;
+  for (const [key, arg] of mine) {
+    const isNumber = unitOf(arg) && isIndex(arg.v) && !isRange(arg.name, mine);
+    // a number in these three can also be a person, some days or an id: only a mark makes it a place
+    if (isNumber && !["from", "after", "cursor"].includes(arg.name)) order = Number(arg.v);
+    else if (arg.v !== undefined && !turnsPage(arg, known)) filters.push([key, sentAs(arg.v)]);
+  }
+  return { filters: filters.sort(([a], [b]) => a < b ? -1 : 1), order };
+}
+
+function turnsPage({ name, v }, { marks, ids }) {
+  const isAlwaysMark = (CURSOR.has(name) || KEYSET.has(name)) && !["after", "before"].includes(name);
+  if (isAlwaysMark || (name !== "size" && isSize({ name, v }))) return true;
+  if (v === null || v === "") return TURNS.test(name); // a loop can start with an empty mark
+  // The id of a record is a mark too, in an argument that can hold one. "since" can also hold a date.
+  if (ids.has(String(v)) && (KEYSET.has(name) || name === "since")) return true;
+  return marks.has(String(v)) && canTurn(name, v, ids);
+}
+
+/**
+ * Can an argument with this name turn the page with this mark? A small number, or the id of a record, can be equal
+ * to a mark by chance: the name must then say exactly what it holds. "page_id" does not.
+ */
+function canTurn(name, v, ids) {
+  if (ROW.has(name) || KEYSET.has(name) || CURSOR.has(name)) return true;
+  return TURNS.test(name) && !isIndex(v) && !ids.has(String(v));
+}
+
+/**
+ * The texts that stand in a call after a name that turns a page: also in the text of a GraphQL query, such as
+ * (after: "abc"), and deep in an object. A small number there is the id of a record, whatever its name.
+ */
+export function marksIn(args, ids) {
+  const text = JSON.stringify(args).replaceAll("\\", "");
+  // A name has 80 characters at most: a body can hold a word of a million letters, such as an image.
+  const named = [...text.matchAll(/(?<![\w-])([\w-]{1,80})"?\s*:\s*"(?=([^"]+)")/g)];
+  return named.filter(([, name, v]) => !isIndex(v) && canTurn(norm(name), v, ids)).map(([, , v]) => v);
+}
+
+// ---------------------------------------------------------------- the first call of a table
 
 /** The place of the first call of a new table. `late`: it asks for a later page, and the start is missing. */
 export function startOf(args) {

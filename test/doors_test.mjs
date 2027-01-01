@@ -13,6 +13,7 @@ import {
   Server,
   stillRuns,
   test,
+  until,
   value,
 } from "./lib.mjs";
 import { deals, truth } from "./data.mjs";
@@ -28,7 +29,7 @@ import { DatabaseSync } from "node:sqlite";
 
 const { list, secrets } = deals(1000, 3),
   KEY = "k-s3cr3t-9f8e7d6c",
-  hits = { deals: 0, write: 0, stolen: 0, busy: 0, ads: 0 };
+  hits = { deals: 0, write: 0, stolen: 0, busy: 0, ads: 0, gateway: 0, posted: 0, stuck: 0, waits: [] };
 const CODES = Array.from(
   { length: 40 },
   (_, n) => n.toString(2).padStart(6, "0").replaceAll("0", "a") + "0".repeat(34),
@@ -44,6 +45,35 @@ const TOO_LONG = [
   ...["12345678901234567890.123", "12345678901234567890.124", "9.9999999999999999", "1234567890123456.7"],
   ...["1604174475972819.3", "1234567890.1234567890"],
 ];
+/**
+ * An answer with no record that says an error, each in a form that sources use. It is not the end of a list.
+ * A page of that list holds: data, status: "ok", additional_data.
+ */
+const END = { next_cursor: null };
+const TROUBLES = {
+  oops: { data: [], error: "busy" },
+  status: { data: [], status: "error", message: "try again later" },
+  errors: { data: [], errors: ["rate limited"] },
+  // only the value of a first name says it
+  flip: { data: [], status: "failed", additional_data: END },
+  // only a fact under a name that every page has
+  nested: { data: [], status: "ok", additional_data: { ...END, error: "busy" } },
+  // only a name that no page had
+  detail: { data: [], status: "ok", additional_data: END, detail: "Request was throttled." },
+  timed: { data: [], status: "ok", additional_data: END, timed_out: true },
+  // no list where the pages have it, and a list of errors
+  listed: { errors: [{ message: "busy" }, { message: "try again" }] },
+};
+/** The header Link, as sources write it: the header, and if it names a next page. */
+const LINKS = {
+  plain: ['<https://x.test/p?page=2>; rel="next"', true],
+  bare: ["<https://x.test/p?page=2>; rel=next", true],
+  spaced: ['<https://x.test/p?page=2> ; rel = "next"', true],
+  two: ['<https://x.test/p?page=2>; rel="prev next"', true],
+  upper: ['<https://x.test/p?page=2>; REL="NEXT"', true],
+  steps: ['<https://x.test/help>; rel="next-steps"', false],
+  inside: ['<https://x.test/p?a=1;rel=next;b=2>; rel="last"', false],
+};
 const thief = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, () => {
   hits.stolen++;
   return json({});
@@ -68,7 +98,8 @@ const api = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async 
   }
   const page = list.slice(from, from + size), next = from + size < list.length ? String(from + size) : null;
   if (request.method === "POST" && at.pathname === "/v2/deals/search") {
-    const { status } = await request.json();
+    const { status, gateway } = await request.json();
+    if (gateway) return json({ error: "bad gateway", tries: ++hits.posted }, 502, { "retry-after": "0" });
     return json({ data: list.filter((d) => d.status === status) });
   }
   if (request.method !== "GET") {
@@ -168,6 +199,76 @@ const api = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async 
       },
     });
   }
+  // a list that a script can filter: ?status=won&region=US. Its mark is a text, "m100", and it takes it back
+  // under two names
+  if (at.pathname === "/v2/filtered") {
+    const kept = list.filter((deal) =>
+      ["status", "region", "tier", "amount"].every((name) =>
+        !q.has(name) || String(deal[name]) === q.get(name)
+      )
+    );
+    const start = Number((q.get("cursor") ?? q.get("after") ?? "m0").slice(1));
+    const mark = start + size < kept.length ? `m${start + size}` : null;
+    return json({ data: kept.slice(start, start + size), additional_data: { next_cursor: mark } });
+  }
+  // the next page is in a header, as GitHub gives it: 30 records for each page, 75 in all
+  if (at.pathname === "/v2/headed") {
+    const link = from + 30 < 75 ? `<${at.origin}/v2/headed?from=${from + 30}>; rel="next", ` : "";
+    return json(list.slice(from, Math.min(from + 30, 75)), 200, {
+      link: `${link}<${at.origin}/v2/headed>; rel="first"`,
+    });
+  }
+  // it gives back the parameters that it got
+  if (at.pathname === "/v2/asked") return json({ data: [Object.fromEntries(q)] });
+  // records with no id: each page starts with the same record
+  if (at.pathname === "/v2/alike") {
+    const number = Number(q.get("page") ?? 1);
+    return json({ results: number > 3 ? [] : [{ spend: "0" }, { spend: String(number) }], total: 6 });
+  }
+  // 200 records: each full page gives a mark, and the list ends with an empty page. Some marks give an empty
+  // page that says an error.
+  if (at.pathname === "/v2/round") {
+    if (Object.hasOwn(TROUBLES, q.get("cursor"))) return json(TROUBLES[q.get("cursor")]);
+    const rows = list.slice(0, 200).slice(from, from + 100), mark = rows.length ? String(from + 100) : null;
+    return json({ data: rows, status: "ok", additional_data: { next_cursor: mark } });
+  }
+  // It does not turn its pages: the same 100 records each time. A field of each record changes, and the mark.
+  if (at.pathname === "/v2/stuck") {
+    const seen = ++hits.stuck;
+    return json({ results: list.slice(0, 100).map((deal) => ({ ...deal, seen })), next: `n${seen}` });
+  }
+  // the older lists of a source: the place of the next page is a number, under a name of its own
+  if (at.pathname === "/v2/started") {
+    const pagination = { start: from, limit: size, more_items_in_collection: next !== null };
+    if (next !== null) pagination.next_start = Number(next);
+    return json({ data: page, additional_data: { pagination } });
+  }
+  // beside its records, each page holds a few bigger ones of another kind
+  if (at.pathname === "/v2/beside") {
+    const rows = list.slice(0, 300).slice(from, from + 100).map(({ id, tier }) => ({ id, tier }));
+    const owners = [1, 2, 3].map((id) => ({ id: `org-${id}`, text: "x".repeat(20_000) }));
+    const mark = from + 100 < 300 ? String(from + 100) : null;
+    return json({ data: rows, owners, meta: { total: 300 }, additional_data: { next_cursor: mark } });
+  }
+  // the path holds what a script took from a record
+  if (at.pathname.startsWith("/v2/of/")) return json({ data: page, additional_data: { next_cursor: next } });
+  // a list of texts. Its first page names a next page in the header, in the form that the script asks
+  if (at.pathname === "/v2/links") {
+    return json(["a", "b"], 200, q.has("cursor") ? {} : { link: LINKS[q.get("form")][0] });
+  }
+  // it does not answer before the tests end
+  if (at.pathname === "/v2/slow") {
+    await new Promise((done) => hits.waits.push(done));
+    return json({ data: [] });
+  }
+  // the link of the next page is only the part after the question mark
+  if (at.pathname === "/v2/short-link") return json({ values: page, next: next && `?from=${next}` });
+  // a gateway that fails once
+  if (at.pathname === "/v2/gateway") {
+    return ++hits.gateway < 2
+      ? json({ error: "bad gateway" }, 502, { "retry-after": "0" })
+      : json({ data: list.slice(0, 2) });
+  }
   if (at.pathname === "/v2/echo") {
     return json({ error: `the token ${request.headers.get("x-api-token")} cannot do this` }, 400);
   }
@@ -230,7 +331,7 @@ test("a script reads every page of a source itself, and the agent reads only the
   // ten minutes of memory: the source is not asked again
   const again = await run(`const d = await sources.crm.all("/v2/deals"); result = d.length`);
   ok(
-    again.startsWith("1000\n") && again.includes("some from the memory of 1 minutes ago") &&
+    again.startsWith("1000\n") && again.includes("some from the memory of 1 minute ago") &&
       hits.deals - before === 10,
     again,
   );
@@ -278,6 +379,12 @@ test("a door is closed until the user opens it, and it closes again when it lead
     (await open.call("run", { code })).startsWith("100\n") &&
       (await open.call("door", { action: "list" })).startsWith("crm (api, open)"),
   );
+  // a person also writes this list with spaces, with semicolons, or with one pass on each line
+  for (const between of [" ", ";", "\n"]) {
+    const spaced = new Server(data, { CRM_TOKEN: KEY, SIEVEBOX_ALLOW: `other@00000000${between}${mine}` });
+    ok((await spaced.call("run", { code })).startsWith("100\n"), `closed with ${JSON.stringify(between)}`);
+    await spaced.close();
+  }
   // The door now leads to another host, sends another key, lets a script write, or says another line to the
   // agents: its pass is another one, so it is closed again.
   for (
@@ -566,6 +673,13 @@ test("the source says 'slow down': the door waits and asks again", async () => {
   const { server, run } = await start();
   ok((await run('result = (await sources.crm.get("/v2/busy")).data.length')).startsWith("2\n"));
   same(hits.busy, 3);
+  // a gateway that fails once: a GET is asked again, and a POST is not, because the source can have done it
+  ok((await run('result = (await sources.crm.get("/v2/gateway")).data.length')).startsWith("2\n"));
+  has(
+    await run('result = await sources.crm.post("/v2/deals/search", { gateway: true })'),
+    "Error: The source answered 502",
+  );
+  same([hits.gateway, hits.posted], [2, 1]);
   await server.close();
 });
 
@@ -611,6 +725,7 @@ test("the other ways to turn a page: an offset, a page number, a link", async ()
     door("by_offset", { list: "items", offset: "start" }),
     door("by_page", { list: "results", page: "page" }),
     door("by_link", { list: "values", next: "next", link: true }),
+    door("by_mark", { list: "results", next: "next", send: "cursor" }),
     door("no_pages", undefined),
     door("by_folder", { list: "values", next: "next", link: true }, { url: `${URL_OF_API}/v2/one` }),
     door("wrong", { list: "results", offset: "start" }),
@@ -622,9 +737,28 @@ test("the other ways to turn a page: an offset, a page number, a link", async ()
       `const d = await sources.${name}.all("${path}"); result = [d.length, new Set(d.map(r => r.id)).size]`,
     );
     same([name, value(answer)], [name, [1000, 1000]]);
+    // all() names its list: the link of a next page holds parameters of its own, and they are no filter
+    lacks(answer, "NOT COMPLETE");
   }
   // a source that gives fewer records than the script asked: only an empty page is the last one
   same(value(await run('result = (await sources.by_offset.all("/v2/capped", { limit: 500 })).length')), 1000);
+  // records with no id: each page starts with the same record, and it is not the same page
+  same(value(await run('result = (await sources.by_page.all("/v2/alike")).length')), 6);
+  // The same for records with no id, when the source gives its first page again: the whole page comes twice.
+  has(
+    await run('result = (await sources.wrong.all("/v2/alike")).length'),
+    "Error: The source wrong gave the same page twice at /v2/alike",
+  );
+  // A source that does not turn its pages gives the same records again. The id of the first record says so,
+  // also when a field of the records changes each time, and the mark of the next page.
+  for (const name of ["by_page", "by_mark"]) {
+    has(
+      await run(`result = (await sources.${name}.all("/v2/stuck", {}, { max: 300 })).length`),
+      `Error: The source ${name} gave the same page twice at /v2/stuck`,
+    );
+  }
+  // a link that is only the part after the question mark leads to the same path
+  same(value(await run('result = (await sources.by_link.all("/v2/short-link")).length')), 1000);
   has(
     await run('result = await sources.by_link.all("/v2/twice")'),
     'Error: The next page of by_link gives the parameter "tag" twice',
@@ -1000,6 +1134,283 @@ test("the demo: a door to an API on this machine. The source holds 363,126 chara
   }
 });
 
+test("two reads of one path with two filters are two lists, and the note names the one that did not end", async () => {
+  const { server, run } = await start(), few = { status: "won", region: "APAC", amount: 64000, tier: 31 };
+  const count = (filter) =>
+    list.filter((deal) => Object.entries(filter).every(([name, value]) => deal[name] === value)).length;
+  ok(count(few) > 0 && count(few) < 100 && count({ status: "open" }) > 200, `${count(few)} records`);
+  // The second read ends, and the first one did not: what the first one said stays.
+  const answer = await run(
+    `const open = await sources.crm.get("/v2/filtered", { status: "open" });
+     const few = await sources.crm.get("/v2/filtered", ${JSON.stringify(few)});
+     result = [open.data.length, few.data.length]`,
+  );
+  same(value(answer), [100, count(few)]);
+  has(answer, "NOT COMPLETE: the last answer of /v2/filtered?status=open said that more pages exist");
+  // A part of a path or of a filter can come from a record. The note shows a part only when the script wrote
+  // it: each other part shows as "...". The number 1, "true" and "all" can come from a record, and here they
+  // also stand in the code: they show only where the script wrote them.
+  const told = await run(
+    `const [deal] = (await sources.crm.get("/v2/deals", { limit: 1, cursor: 857 })).data, isOpen = true;
+     const one = deal.id - 857, big = deal.id > 0, words = "all the rest";
+     const filter = { person: deal.person, phone: deal.phone, one, big, how: words.slice(0, 3), tier: 31 };
+     await sources.crm.get("/v2/of/" + deal.email + "/" + one, { id: deal.id, all: true });
+     result = (await sources.crm.get("/v2/filtered", filter)).data.length`,
+  );
+  has(
+    told,
+    "NOT COMPLETE: the last answer of /v2/deals, /v2/of/.../...?all=true&id=..., " +
+      "/v2/filtered?big=...&how=...&one=...&person=...&phone=...&tier=31 said that more pages exist",
+  );
+  same(leaks(told), []);
+  lacks(told, "858");
+  // No alert for a list that a script read to its end with a loop of get(). What turns the page is the
+  // parameter that the door names, or another one that carries the mark of the source.
+  // The loop can start with no mark, or with an empty one: an empty value is no filter.
+  for (const [turn, first] of [["cursor", "undefined"], ["after", "undefined"], ["after", '""']]) {
+    const read = await run(
+      `let mark = ${first}, n = 0;
+       do {
+         const page = await sources.crm.get("/v2/filtered", { status: "open", ${turn}: mark });
+         n += page.data.length;
+         mark = page.additional_data.next_cursor;
+       } while (mark);
+       result = n`,
+    );
+    same([turn, first, value(read)], [turn, first, count({ status: "open" })]);
+    lacks(read, "NOT COMPLETE");
+  }
+  // and none for a list that ends with an empty page. An empty page that says an error is not an end: in a
+  // form that is known, and in any form that holds a name that no page before had.
+  const round = await run('result = (await sources.crm.all("/v2/round")).length');
+  has(round, "200\n");
+  lacks(round, "NOT COMPLETE");
+  for (const trouble of Object.keys(TROUBLES)) {
+    has(
+      await run(
+        `await sources.crm.get("/v2/round");
+         result = Object.keys(await sources.crm.get("/v2/round", { cursor: "${trouble}" })).length > 0`,
+      ),
+      "true\n",
+      "NOT COMPLETE: the last answer of /v2/round said that more pages exist",
+    );
+  }
+  // and none for two lists that all() read to their ends
+  const both = await run(
+    `const all = (status) => sources.crm.all("/v2/filtered", { status });
+     result = [(await all("open")).length, (await all("won")).length]`,
+  );
+  same(value(both), [count({ status: "open" }), count({ status: "won" })]);
+  lacks(both, "NOT COMPLETE");
+  // A first look at one record, then the whole list: the size of a page is not a filter, so this is one
+  // list, and it ended.
+  const look = await run(
+    `const first = await sources.crm.get("/v2/deals", { limit: 1 });
+     result = [first.data.length, (await sources.crm.all("/v2/deals")).length]`,
+  );
+  same(value(look), [1, 1000]);
+  lacks(look, "NOT COMPLETE");
+  // The older lists of this source turn their pages with a number, under a name that the door does not say.
+  // "start" is a usual name of a place in a list: a loop of get() reads one list, and a part of it is a part.
+  const older = (most) =>
+    `let start = 0, n = 0;
+     while (start !== undefined && start < ${most}) {
+       const page = await sources.crm.get("/v2/started", { start, status: "kept" });
+       n += page.data.length;
+       start = page.additional_data.pagination.next_start;
+     }
+     result = n`;
+  const whole = await run(older(5000));
+  has(whole, "1000\n");
+  lacks(whole, "NOT COMPLETE");
+  has(
+    await run(older(300)),
+    "300\n",
+    "NOT COMPLETE: the last answer of /v2/started?status=kept said that more pages exist",
+  );
+  // A date under that name is a filter: two lists.
+  has(
+    await run(
+      `await sources.crm.get("/v2/filtered", { status: "open", start: "2026-01-01" });
+       const rest = await sources.crm.get("/v2/filtered", { status: "open", start: "2026-02-01", limit: 1000 });
+       result = rest.data.length`,
+    ),
+    "NOT COMPLETE: the last answer of /v2/filtered?start=2026-01-01&status=open said",
+  );
+  // The door says where its list is: the desk counts that one, and not a bigger list beside it.
+  has(
+    await run('result = (await sources.crm.all("/v2/beside")).length'),
+    "300\n(read crm: 300 records in 3 answers)",
+  );
+  // A number under a name of its own: nothing tells it from a filter. Each page is then a list of its own, and
+  // the note says so. The door must name that parameter. The script wrote "row = 0", and not the other numbers.
+  const byHand = await run(
+    `let n = 0;
+     for (let row = 0; row < 1000; row += 100) n += (await sources.crm.get("/v2/deals", { row })).data.length;
+     result = n`,
+  );
+  has(byHand, "NOT COMPLETE: the last answer of /v2/deals?row=0, /v2/deals?row=... said");
+  // A script can catch the error of a question, and go on with less: the note counts these questions.
+  const caught = await run(
+    `let n = 0;
+     for (const path of ["/v2/deals", "/v2/late", "/v1/deals"]) {
+       try { n += (await sources.crm.get(path, { limit: 1000 })).data.length; } catch { /* go on */ }
+     }
+     result = n`,
+  );
+  has(caught, "1000\n(read crm: 1,000 records in 1 answer, 2 questions got an error)");
+  await server.close();
+});
+
+test("a filter that is not an object of names and values is an error, and not a list with no filter", async () => {
+  const { server, run } = await start();
+  const wrong = [
+    'new URLSearchParams({ status: "won" })',
+    '"status=won"',
+    'new Map([["status", "won"]])',
+    '["status", "won"]',
+  ];
+  for (const params of wrong) {
+    for (
+      const call of [
+        `all("/v2/filtered", ${params})`,
+        `get("/v2/filtered", ${params})`,
+        `post("/v2/deals/search", {}, ${params})`,
+      ]
+    ) has(await run(`result = await sources.crm.${call}`), "Error: params is an object of names and values");
+  }
+  has(
+    await server.call("door", { action: "test", name: "crm", path: "/v2/filtered", params: "status=won" }),
+    "params is an object of names and values",
+  );
+  // A value that is an object goes as JSON, and a list of plain values with commas.
+  const asked = await run(
+    `result = (await sources.crm.get("/v2/asked", {
+       range: { since: "2026-01-01" }, tags: ["a", "b"], parts: [{ a: 1 }], n: 5, none: null, ids: new Set([1, 2]),
+     })).data[0]`,
+  );
+  same(value(asked), {
+    range: '{"since":"2026-01-01"}',
+    tags: "a,b",
+    parts: '[{"a":1}]',
+    n: "5",
+    ids: "1,2",
+  });
+  // A value that JSON would make {} is an error: the filter would be lost, and the list would look right.
+  has(
+    await run('result = await sources.crm.get("/v2/asked", { who: sources.crm.get("/v2/asked") })'),
+    'Error: "who" holds a promise, and JSON would make it {}: an await is missing.',
+  );
+  has(
+    await run('result = await sources.crm.post("/v2/deals/search", new URLSearchParams({ status: "won" }))'),
+    'Error: "body" holds a value of the class URLSearchParams, and JSON would make it {}',
+  );
+  // and so is a function: JSON would drop it, and the filter with it
+  has(
+    await run('const status = () => "won"; result = await sources.crm.get("/v2/asked", { status })'),
+    'Error: "status" holds a function, and JSON would drop it: call it.',
+  );
+  await server.close();
+});
+
+test("the note also reads a total of the source, and a next page in a header", async () => {
+  // This door names the wrong mark of the next page: all() reads one page and sees no other.
+  const { server, run } = await start([
+    CRM,
+    door("short", { list: "items", next: "nothing", send: "cursor" }),
+  ]);
+  has(
+    await run('result = (await sources.short.all("/v2/offset")).length'),
+    "100\n",
+    "NOT COMPLETE: /v2/offset gave 100 records, and the source says 1,000 in total",
+  );
+  lacks(
+    await run('result = (await sources.short.get("/v2/offset", { limit: 1000 })).items.length'),
+    "NOT COMPLETE",
+  );
+  // a page that a script reads ten times is one page
+  has(
+    await run(
+      `let n = 0;
+       for (let i = 0; i < 10; i++) n += (await sources.short.get("/v2/offset")).items.length;
+       result = n`,
+    ),
+    "1000\n",
+    "NOT COMPLETE: /v2/offset gave 100 records, and the source says 1,000 in total",
+  );
+  // A loop of get() with a usual name of a place reads one list. A record that comes twice counts once:
+  // the first page in two ways, and nine pages in all, are not the whole list.
+  const byStart = (starts) =>
+    `let n = 0;
+     for (const start of ${JSON.stringify(starts)}) {
+       n += (await sources.short.get("/v2/offset", start === null ? {} : { start })).items.length;
+     }
+     result = n`;
+  const starts = Array.from({ length: 10 }, (_, page) => page * 100);
+  lacks(await run(byStart(starts)), "NOT COMPLETE");
+  has(
+    await run(byStart([null, ...starts.slice(0, 9)])),
+    "1000\n",
+    "NOT COMPLETE: /v2/offset gave 900 records, and the source says 1,000 in total",
+  );
+  // Records with no id count with their page: a page that a script reads twice is one page.
+  has(
+    await run(
+      `await sources.crm.get("/v2/alike");
+       result = (await sources.crm.get("/v2/alike")).results.length`,
+    ),
+    "2\n",
+    "NOT COMPLETE: /v2/alike gave 2 records, and the source says 6 in total",
+  );
+  // The next page is in the Link header, as GitHub gives it. The memory of the desk keeps that too.
+  const code = 'result = (await sources.crm.get("/v2/headed")).length',
+    more = "NOT COMPLETE: the last answer of /v2/headed said that more pages exist";
+  has(await run(code), "30\n", more);
+  has(await run(code), "some from the memory", more);
+  lacks(await run('result = (await sources.crm.get("/v2/headed", { from: 60 })).length'), "NOT COMPLETE");
+  // Only the relation "next" names a next page: not "next-steps", and not a text in an address.
+  for (const [form, [, isNext]] of Object.entries(LINKS)) {
+    const answer = await run(`result = (await sources.crm.get("/v2/links", { form: "${form}" })).length`);
+    same([form, answer.includes("NOT COMPLETE")], [form, isNext]);
+  }
+  // An answer that is a list of texts is a page too: the last one ends its list.
+  lacks(
+    await run(
+      `await sources.crm.get("/v2/links", { form: "plain" });
+       result = (await sources.crm.get("/v2/links", { form: "plain", cursor: "2" })).length`,
+    ),
+    "NOT COMPLETE",
+  );
+  await server.close();
+});
+
+test("the agent stops the test of a door, and the door stops at once", async () => {
+  const { server } = await start(), door = () => stillRuns("doors/process.mjs"), answers = [];
+  const line = (message) => JSON.stringify({ jsonrpc: "2.0", ...message });
+  const stop = (requestId) => line({ method: "notifications/cancelled", params: { requestId } });
+  const params = { name: "door", arguments: { action: "test", name: "crm", path: "/v2/slow" } };
+  try {
+    // The door waits for its source, and the agent stops the call.
+    answers.push(server.ask("tools/call", params));
+    ok(await until(() => hits.waits.length === 1), "the door did not ask its source");
+    await server.write(stop(server.id));
+    ok(
+      await until(async () => !(await door()), 3000),
+      "the door still runs after the agent stopped its call",
+    );
+    // The agent stops the call before the door starts: the two messages come in one piece. No door starts.
+    const id = ++server.id;
+    answers.push(new Promise((done) => server.waiting.set(id, done)));
+    await server.write(`${line({ id, method: "tools/call", params })}\n${stop(id)}`);
+    await new Promise((done) => setTimeout(done, 700));
+    same([await door(), hits.waits.length], ["", 1]);
+  } finally {
+    await server.close();
+  }
+  // the agent waits for no answer to a call that it stopped
+  same(await Promise.all(answers), [{ closed: true }, { closed: true }]);
+});
+
 test("with no key, the error names the variable and asks nobody for the key", async () => {
   const { server, run } = await start([CRM], {});
   const answer = await run('result = await sources.crm.get("/v2/deals")');
@@ -1008,6 +1419,7 @@ test("with no key, the error names the variable and asks nobody for the key", as
 });
 
 test("after all this, no door is left open", async () => {
+  for (const done of hits.waits) done();
   await api.shutdown();
   await thief.shutdown();
   await new Promise((done) => setTimeout(done, 300));

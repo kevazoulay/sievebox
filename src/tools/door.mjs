@@ -153,9 +153,10 @@ function fieldsAndMarks(name, { rows, rest, names, path }) {
   ].join("\n");
 }
 
-/** Asks one question through the desk, as a script does. */
-async function test({ name, path, params, query }) {
+/** Asks one question through the desk, as a script does. `signal`: the agent stops the call, and the door. */
+async function test({ name, path, params, query }, signal) {
   const door = files.load(name), desk = newDesk();
+  signal?.addEventListener("abort", desk.close);
   try {
     const question = door.url ? { method: "GET", path, params } : { query };
     const { body, error } = await desk.ask({ door: name, ...question, fresh: true });
@@ -170,9 +171,9 @@ async function test({ name, path, params, query }) {
 const show = ({ name }) => JSON.stringify(files.load(name), null, 2);
 const actions = { list, show, guide: () => GUIDE, add, remove, test };
 
-export async function call(input) {
+export async function call(input, signal) {
   if (!Object.hasOwn(actions, input?.action)) {
     throw new Error(`"action" is one of: ${Object.keys(actions).join(", ")}.`);
   }
-  return wholeLines(await actions[input.action](input));
+  return wholeLines(await actions[input.action](input, signal));
 }

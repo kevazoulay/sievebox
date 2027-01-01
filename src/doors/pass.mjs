@@ -19,7 +19,8 @@ export async function pass(door) {
 
 export async function isOpen(door) {
   const allowed = env("SIEVEBOX_ALLOW"); // "" when this process cannot read it: every door is closed
-  return allowed.split(",").map((one) => one.trim()).includes(await pass(door));
+  // The user writes this list by hand: with commas, and also with spaces, semicolons or one pass on each line.
+  return allowed.split(/[\s,;]+/).includes(await pass(door));
 }
 
 const QUERY = "<the query>";

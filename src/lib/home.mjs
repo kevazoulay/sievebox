@@ -19,12 +19,15 @@ export function open() {
 }
 
 // The server says that it runs. If it does not run, Claude cannot use a table, so the hook lets every result
-// pass.
+// pass. The data folder can disappear while the server runs: it is made again, and the server lives.
 export function beat() {
   try {
     Deno.utimeSync(ALIVE, new Date(), new Date());
   } catch {
-    Deno.writeTextFileSync(ALIVE, "", { mode: 0o600 });
+    try {
+      open();
+      Deno.writeTextFileSync(ALIVE, "", { mode: 0o600 });
+    } catch { /* the next beat tries again */ }
   }
 }
 export function alive() {

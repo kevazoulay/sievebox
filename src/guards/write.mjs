@@ -1,5 +1,6 @@
 // The guard of an API: a question that writes through a path that reads.
 import { plain } from "../lib/json.mjs";
+import { sentAs } from "./params.mjs";
 
 // Some APIs and frameworks take the method from a parameter or from the body: { "_method": "PUT" }.
 const changesMethod = (name, value) =>
@@ -38,8 +39,7 @@ export function writes(body) {
  */
 export function asksToWrite(params) {
   if (!plain(params)) return false;
-  // A value as the door sends it.
-  const said = (value) => Array.isArray(value) ? value.join(",") : String(value ?? "");
+  const said = (value) => sentAs(value ?? ""); // a value as the door sends it
   if (isSavedQuestion(params)) return true;
   if (Object.entries(params).some(([name, value]) => changesMethod(name, said(value)))) return true;
   const query = said(params.query);

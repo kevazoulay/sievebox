@@ -1,8 +1,9 @@
 // Reads a table back for a script: every record, and every doubt about the list. Is a page missing? Does a
 // record come twice? Is the list complete?
 import { readJson, stat } from "../lib/disk.mjs";
+import { isReached } from "../records/around.mjs";
 import { canBeId, ID_NAMES } from "../records/records.mjs";
-import { isFirstPage, orderAfter } from "./paging.mjs";
+import { isFirstPage, orderAfter } from "../records/paging.mjs";
 import { about, callFiles, folderOf, rowsFile } from "./tables.mjs";
 
 const MOST_COMPARED = 200_000; // records
@@ -98,15 +99,13 @@ function newest(pages, name) {
 }
 
 /**
- * Is the list complete? null: the source does not say. A total that counts more than one page is the count of
- * the whole list: it decides. If not, the last page decides: it says "more", it says "end", or it stopped
- * saying "more".
+ * Is the list complete? null: the source does not say. A total that is reached decides. If not, the last page
+ * decides: it says "more", it says "end", or it stopped saying "more".
  */
 function isWhole(pages, last, total, different) {
   // "has_more: true" wins over a total: a total can be a cap
   if (last?.more === true && last.sure) return false;
-  const countsAll = total > 0 && pages.some((page) => page.n < total);
-  if (countsAll && different >= total) return true;
+  if (isReached(total, different, pages.map((page) => page.n))) return true;
   if (total > different || last?.more === true) return false;
   const isEnd = last?.more === false || pages.some((page) => page.more === true);
   if (isEnd || (total > 0 && different >= total)) return true;

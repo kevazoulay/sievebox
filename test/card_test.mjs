@@ -208,6 +208,7 @@ test("the list of fields of a CRM: no person in the options, and a record is not
 test("around the records, only a mark of the next page and a warning are shown as they are", async () => {
   const card = await cardOf(bare(0, 100, {
     next_cursor: "abc123",
+    cursor: "cu_44",
     next_owner_email: "quill@zorvex.example",
     next_step: "Call Quaxe Zovri",
     access_token: "tok_live_9f8e7d",
@@ -224,6 +225,7 @@ test("around the records, only a mark of the next page and a warning are shown a
   const facts = JSON.parse(line.slice(START.length));
   const shown = {
     "next_cursor": "abc123",
+    "cursor": "cu_44",
     "meta.next_page_token": "pg_2",
     "links.next": "https://api.example/v1/deals?page=2",
     "meta.count": 100,
@@ -237,6 +239,7 @@ test("around the records, only a mark of the next page and a warning are shown a
   const other = await cardOf(bare(0, 100, {
     message: "Found 200 contacts. Top match: Quaxe Zovri",
     next_id: "cus_QZ991",
+    person_next: "Quaxe",
     warning: "No access for quaxe.zovri@druxe.test",
     meta: { notice: "Klemau Pyodru asked for this export" },
     status: { message: "Sent to Faegho Jir" },

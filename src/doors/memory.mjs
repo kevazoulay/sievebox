@@ -12,11 +12,12 @@ function forget(key) {
   memory.delete(key);
 }
 
-export function remember(key, body) {
-  const size = JSON.stringify(body).length;
+/** `answer`: the body, and what the door says beside it, such as a next page that a header names. */
+export function remember(key, answer) {
+  const size = JSON.stringify(answer.body).length;
   if (size > MOST_OF_ONE) return;
   forget(key);
-  memory.set(key, { at: Date.now(), body, size });
+  memory.set(key, { at: Date.now(), answer, size });
   held += size;
   for (const [old, kept] of memory) { // the oldest go first
     if (held <= MOST && isYoung(kept)) break;

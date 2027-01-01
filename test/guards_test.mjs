@@ -527,6 +527,10 @@ const PARAMS_REFUSED = [
   { query: "mutation{x}" },
   [{ method: "delete" }, "the method in a parameter"],
   [{ _method: ["PUT"] }, "the method in a list: the door sends it as a text"],
+  [
+    { query: { text: "mutation { deleteDeal(id: 1) { id } }" } },
+    "a question in an object: the door sends its JSON",
+  ],
   [{ extensions: '{"persistedQuery":{}}' }, "a saved question: no text to read"],
   [{ documentId: "1" }, "a saved question"],
   [{ doc_id: "1" }, "a saved question"],

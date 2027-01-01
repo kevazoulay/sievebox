@@ -24,15 +24,16 @@ function startBox() {
 /**
  * Runs the code, and returns its result as a text.
  * `tables`: the saved records. `doors`: what the script can know of each source.
- * `ask`: answers a question of the script.
+ * `ask`: answers a question of the script. `signal`: it fires when the agent stops the call.
  */
-export async function run(code, { tables, doors, ask }) {
+export async function run(code, { tables, doors, ask, signal }) {
   const box = startBox(), started = Date.now();
   let answer = null, why = "", asked = false, clock;
   const stop = (reason) => {
     why ||= reason;
     box.stop();
   };
+  signal?.addEventListener("abort", () => stop("The agent stopped this call."));
   const stopAfter = (seconds) => {
     clearTimeout(clock);
     const left = seconds * 1000 - (Date.now() - started);

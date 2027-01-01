@@ -245,18 +245,61 @@ test("the signs of 'more' that sources use", () =>
       ["links", { links: { next: "https://api.example/x?page=2" } }, true],
       ["links_end", { links: { next: null } }, false],
       ["next_url", { next: "https://api.example/x?page=2" }, true],
+      ["next_page_uri", { next_page_uri: "/x?page=2" }, true],
+      ["next_uri", { pagination: { next_uri: "/x?page=2" } }, true],
+      ["next_href", { next_href: "https://api.example/x?page=2" }, true],
+      ["continue", { metadata: { continue: "k2" } }, true],
+      ["continue_in_a_wiki", { continue: { cmcontinue: "p|2", continue: "-||" } }, true],
+      ["odata", { __next: "https://api.example/x?page=2" }, true],
+      ["cursor", { cursor: "c2" }, true],
+      ["cursor_end", { cursor: null }, false],
+      ["bookmark", { bookmark: "b2" }, true],
+      ["page_token", { pageToken: "t2" }, true],
+      ["continuation_token", { continuationToken: "t2" }, true],
+      ["more_topics_url", { topics: { more_topics_url: "/latest?page=1" } }, true],
+      ["a_cursor_after_the_end", { cursor: "c2", has_more: false }, false],
+      ["the_cursor_of_this_page", { cursor: "c2", next_cursor: null }, false],
       ["graphql", { pageInfo: { hasNextPage: true, endCursor: "Y3Vyc29y" } }, true],
       ["is_last", { isLast: false }, true],
       ["truncated", { IsTruncated: true }, true],
       ["truncated_small", { truncated: true }, true],
       ["more", { more: true }, true],
+      ["more_records", { info: { page: 1, more_records: true } }, true],
+      ["more_pages", { page_context: { page: 1, has_more_page: true } }, true],
+      ["more_items", { hasMoreItems: true }, true],
+      ["more_results", { more_results: true }, true],
+      ["a_name_with_a_hyphen", { "has-more": true }, true],
+      ["last", { last: false }, true],
+      ["last_end", { last: true }, false],
+      ["last_with_a_link", { last: true, next: "https://api.example/x?page=2" }, true], // the last of what?
+      ["last_page_with_a_link", { is_last_page: true, next: "https://api.example/x?page=2" }, false],
+      ["end_with_a_cursor", { has_more: false, next_cursor: "c2" }, false],
+      ["end_above_a_cursor", { has_more: false, paging: { next_cursor: "c2" } }, false],
+      ["end_beside_a_link", { meta: { has_more: false }, links: { next: "https://api.example/2" } }, false],
+      ["end_under_a_bare_cursor", { cursor: "c2", paging: { has_more: false } }, false],
+      // the end of the values of a filter
+      ["end_of_something_else", { next_cursor: "c2", facets: { brand: { has_more: false } } }, true],
+      ["end_of_it_beside_a_number", { next_page: 2, facets: { brand: { has_more: false } } }, true],
+      ["might_have_more", { mightHaveMore: false, next_cursor: "c2" }, false],
+      ["end_of_a_stream", { end_of_stream: true, next_page: "https://api.example/x?start=2" }, false],
+      ["cut_at_the_end", { has_more: false, truncated: true }, true],
+      ["not_cut_but_a_cursor", { truncated: false, next_cursor: "c2" }, true],
+      ["a_page_with_all_results_but_a_cursor", { incomplete_results: false, next_cursor: "c2" }, true],
+      ["last_page", { last_page: false }, true],
       ["incomplete", { incomplete_results: true }, true],
       ["dynamo", { LastEvaluatedKey: { id: { S: "k1" } } }, true],
       ["page_of_pages", { page: 1, total_pages: 13 }, true],
       ["last_page_of_pages", { page: 13, total_pages: 13 }, false],
+      ["page_of_the_last", { meta: { current_page: 1, last_page: 3 } }, true],
+      ["page_of_a_total", { page_info: { page: 1, total_page: 3 } }, true],
       ["done_but_a_next_token", { done: true, nextPageToken: "t2" }, true],
       ["the_end_but_a_next_offset", { has_more: false, next_offset: 100 }, false],
+      ["done_but_a_next_offset", { done: true, next_offset: 100 }, false],
       ["a_number_offset_says_nothing", { offset: 100, limit: 100 }, false],
+      ["also_as_a_text", { offset: "100", limit: "100" }, false],
+      ["the_offset_of_a_time_zone", { timezone: { offset: "+01:00" } }, false],
+      ["the_size_of_a_page", { paging: { start: 0, count: 200 } }, false],
+      ["a_total_beside_that_size", { paging: { count: 200, total: 100 } }, false],
       ["total_of_this_page", { total: 100, has_more: true }, true],
     ];
     for (const [name, around, expected] of cases) {
@@ -270,6 +313,21 @@ test("a total: one line on the card, and NOT COMPLETE in the note of a script", 
   withServer(async ({ send, look }) => {
     const cases = [
       ["count", { count: 1234 }, "1,234"],
+      ["rows", { rowCount: 1234 }, "1,234"],
+      ["elements", { totalElements: 1234 }, "1,234"],
+      ["number", { total_number: 1234 }, "1,234"],
+      ["found", { numFound: 1234 }, "1,234"],
+      ["rows_of_a_set", { resultSetMetaData: { numRows: 1234 } }, "1,234"],
+      ["hits", { nbHits: 1234 }, "1,234"],
+      ["results", { "total-results": 1234 }, "1,234"],
+      [
+        "beside_the_parts_of_an_engine",
+        { _shards: { total: 120 }, hits: { total: { value: 1234 } } },
+        "1,234",
+      ],
+      ["beside_an_amount", { total: 5000, currency: "EUR", total_count: 1234 }, "1,234"],
+      ["found_from_a_start", { response: { numFound: 1234, start: 0 } }, "1,234"],
+      ["text", { meta: { total: "1234" } }, "1,234"],
       ["end_but_a_bigger_total", { has_more: false, total_count: 500 }, "500"],
       // a money fact in another object says nothing about this total
       ["total_far_from_money", { total: 1200, account: { currency: "EUR" } }, "1,200"],
@@ -292,11 +350,12 @@ test("a total that can be an amount, and a list of exactly its limit: sievebox s
   withServer(async ({ send, look }) => {
     const lines = records(120, (i) => ({ id: i, label: "x".repeat(60), amount: 90 }));
     const invoices = [
-      ["sum", { total: 10800 }], // the sum of a field
-      ["money", { total: 5000, currency: "EUR" }], // a money fact beside it
+      ["sum", { total: 10800, lines }], // the sum of a field
+      ["text", { total: 10800, lines: lines.map((line) => ({ ...line, amount: "90.00" })) }],
+      ["money", { total: 5000, currency: "EUR", lines }], // a money fact beside it
     ];
-    for (const [name, around] of invoices) {
-      const card = await send({}, JSON.stringify({ lines, ...around }), `mcp__invoice__${name}`);
+    for (const [name, invoice] of invoices) {
+      const card = await send({}, JSON.stringify(invoice), `mcp__invoice__${name}`);
       const note = await look(card);
       lacks(card + note, "NOT COMPLETE: the source");
       has(card, "sievebox does not know if it counts records or an amount");

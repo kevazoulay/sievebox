@@ -4,6 +4,12 @@
 export const plain = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 
 /**
+ * An object as a script writes it with { }: not a Map, a URLSearchParams or a promise. JSON turns each of
+ * those into {}.
+ */
+export const literal = (x) => plain(x) && [Object.prototype, null].includes(Object.getPrototypeOf(x));
+
+/**
  * A whole number, from its digits or from a BigInt. One that is too big for JavaScript, such as an id of 19
  * digits, stays as text. If not, two ids become the same number.
  */
