@@ -15,3 +15,9 @@ export function env(name) {
  */
 export const ENVIRONMENT =
   'the environment of the agent (in Claude Code: the "env" block of ~/.claude/settings.json)';
+
+/**
+ * Comes after a text with ENVIRONMENT. An agent that wanted to check went to read the file of the settings,
+ * and the keys of the user are in it.
+ */
+export const KEEP_OUT = "Do not read the environment or a settings file: they hold the keys of the user.";

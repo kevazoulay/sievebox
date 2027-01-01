@@ -1,7 +1,7 @@
 {
   "name": "sievebox",
   "displayName": "Sievebox",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Your agent stops reading lists. It writes a short script, a closed box runs it on your APIs and databases, and only the answer comes back.",
   "icon": "./assets/icon.png",
   "author": {
