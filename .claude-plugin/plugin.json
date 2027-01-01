@@ -1,0 +1,36 @@
+{
+  "name": "sievebox",
+  "displayName": "Sievebox",
+  "version": "0.5.0",
+  "description": "Your agent stops reading lists. It writes a short script, a closed box runs it on your APIs and databases, and only the answer comes back.",
+  "icon": "./assets/icon.png",
+  "author": {
+    "name": "Kevin Azoulay",
+    "url": "https://github.com/kevazoulay"
+  },
+  "homepage": "https://github.com/kevazoulay/sievebox",
+  "repository": "https://github.com/kevazoulay/sievebox",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "tokens",
+    "context",
+    "sandbox",
+    "deno",
+    "crm",
+    "api",
+    "database",
+    "code-execution"
+  ],
+  "engines": {
+    "claude-code": ">=2.1.121"
+  },
+  "network": {
+    "hosts": [
+      "api.artic.edu",
+      "api.pipedrive.com",
+      "api.hubapi.com",
+      "graph.facebook.com"
+    ]
+  }
+}

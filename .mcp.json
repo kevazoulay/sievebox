@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "box": {
+      "command": "deno",
+      "args": ["run", "--quiet", "--no-prompt", "--no-remote", "--no-npm", "--no-config", "--no-lock",
+        "--allow-read=${CLAUDE_PLUGIN_DATA}", "--allow-write=${CLAUDE_PLUGIN_DATA}", "--allow-env=CLAUDE_PLUGIN_DATA,SIEVEBOX_ALLOW", "--allow-run=deno",
+        "${CLAUDE_PLUGIN_ROOT}/src/server.mjs"]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "description": "sievebox. Each command starts Deno with no network, no programs, and no file outside the data folder of the plugin. Without Deno, each command does nothing, and the session start says so.",
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "mcp__.*", "hooks": [{ "type": "command", "timeout": 20,
+        "command": "command -v deno >/dev/null 2>&1 || exit 0; exec deno run --quiet --no-prompt --no-remote --no-npm --no-config --no-lock --allow-read=\"${CLAUDE_PLUGIN_DATA}\" --allow-write=\"${CLAUDE_PLUGIN_DATA}\" --allow-env=CLAUDE_PLUGIN_DATA,CLAUDE_CODE_EXPERIMENTAL_CODE_MODE,SIEVEBOX_SKIP,SIEVEBOX_QUIET \"${CLAUDE_PLUGIN_ROOT}/src/hook.mjs\"" }] }
+    ],
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "timeout": 10,
+        "command": "command -v deno >/dev/null 2>&1 || { echo '{\"systemMessage\":\"sievebox is off: Claude Code does not find the program deno. Install Deno 2 from https://deno.com, then start Claude Code again.\"}'; exit 0; }; exec deno run --quiet --no-prompt --no-remote --no-npm --no-config --no-lock --allow-read=\"${CLAUDE_PLUGIN_DATA}\" --allow-write=\"${CLAUDE_PLUGIN_DATA}\" --allow-env=CLAUDE_PLUGIN_DATA,CLAUDE_CODE_EXPERIMENTAL_CODE_MODE,SIEVEBOX_SKIP,SIEVEBOX_QUIET \"${CLAUDE_PLUGIN_ROOT}/src/hook.mjs\"" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command",
+        "command": "command -v deno >/dev/null 2>&1 || exit 0; exec deno run --quiet --no-prompt --no-remote --no-npm --no-config --no-lock --allow-read=\"${CLAUDE_PLUGIN_DATA}\" --allow-write=\"${CLAUDE_PLUGIN_DATA}\" --allow-env=CLAUDE_PLUGIN_DATA,CLAUDE_CODE_EXPERIMENTAL_CODE_MODE,SIEVEBOX_SKIP,SIEVEBOX_QUIET \"${CLAUDE_PLUGIN_ROOT}/src/hook.mjs\"" }] }
+    ]
+  }
+}

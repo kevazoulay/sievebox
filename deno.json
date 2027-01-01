@@ -1,0 +1,14 @@
+{
+  "fmt": {
+    "include": ["src/", "test/", "examples/"],
+    "lineWidth": 110
+  },
+  "lint": {
+    "include": ["src/", "test/", "examples/"]
+  },
+  "tasks": {
+    "test": "deno test -A test/",
+    "lab": "deno test -A test/lab/",
+    "check": "deno fmt --check && deno lint && deno task test"
+  }
+}

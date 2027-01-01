@@ -1,0 +1,3 @@
+#!/bin/sh
+# The real mariadb, in its container. Each argument goes to it as it is.
+exec docker exec -w / sievebox-lab-mariadb mariadb "$@"

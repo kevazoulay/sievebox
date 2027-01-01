@@ -1,0 +1,3 @@
+#!/bin/sh
+# The real mysql, in its container. Each argument goes to it as it is.
+exec docker exec -w / sievebox-lab-mysql mysql "$@"

@@ -1,0 +1,3 @@
+#!/bin/sh
+# The real psql, in its container. Each argument goes to it as it is.
+exec docker exec -w / sievebox-lab-postgres psql "$@"

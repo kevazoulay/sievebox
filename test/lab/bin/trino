@@ -1,0 +1,3 @@
+#!/bin/sh
+# The real trino, in its container. Each argument goes to it as it is, with the one variable that a door sets.
+exec docker exec -e TRINO_PREPROCESSOR -w / sievebox-lab-trino trino "$@"
