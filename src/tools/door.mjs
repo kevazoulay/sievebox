@@ -5,6 +5,7 @@ import { isOpen, mustRead, pass } from "../doors/pass.mjs";
 import { programNames } from "../doors/programs.mjs";
 import { READY } from "../doors/ready.mjs";
 import { kindOf, MOST_NOTES } from "../doors/schema.mjs";
+import { ENVIRONMENT } from "../lib/env.mjs";
 import { plain } from "../lib/json.mjs";
 import { count } from "../lib/numbers.mjs";
 import { plural, wholeLines } from "../lib/text.mjs";
@@ -72,7 +73,7 @@ const GUIDE = [
   'It is closed, unless the user already allowed its pass: the answer of "add" says which.',
   '4. Only the user can open a door. Give the user the two things that the answer of "add" names: ' +
   "the environment variable of the key, and the pass of the door for SIEVEBOX_ALLOW. " +
-  "The user puts both in the environment of the agent and starts the agent again. " +
+  `The user puts both in ${ENVIRONMENT} and starts the agent again. ` +
   "The key never goes in the chat. Never write these variables for the user.",
   '5. Call this tool with action "test", the name, and a small "path" (or "query"): ' +
   "it shows the fields with masked values, and where the mark of the next page is. " +
@@ -107,7 +108,7 @@ async function add({ door, name }) {
   }
   return [
     `The door "${saved.name}" is saved, and it is closed. Only the user can open it. ` +
-    "Tell the user to put this in the environment of the agent, and to start the agent again:",
+    `Tell the user to put this in ${ENVIRONMENT}, and to start the agent again:`,
     ...(saved.key ? [`- ${saved.key.env}: the key. It never goes in the chat.`] : []),
     `- SIEVEBOX_ALLOW: ${await pass(saved)} (several doors: one after the other, with commas)`,
     `${mustRead(saved)} After that, test the door: action "test", name "${saved.name}".`,

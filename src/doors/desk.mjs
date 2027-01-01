@@ -4,6 +4,7 @@
 import { allows } from "../guards/path.mjs";
 import { guard } from "../guards/query.mjs";
 import { asksToWrite, writes } from "../guards/write.mjs";
+import { ENVIRONMENT } from "../lib/env.mjs";
 import { plain } from "../lib/json.mjs";
 import { count } from "../lib/numbers.mjs";
 import { start } from "../lib/pipe.mjs";
@@ -105,7 +106,7 @@ function questionOf(door, { method, path, params, body, query }) {
 
 async function closedText(door) {
   return `The door "${door.name}" is closed. Only the user can open it: the user adds ${await pass(door)} ` +
-    "to the environment variable SIEVEBOX_ALLOW of the agent (a list with commas), and starts the agent again. " +
+    `to SIEVEBOX_ALLOW (a list with commas) in ${ENVIRONMENT}, and starts the agent again. ` +
     `Tell the user. Do not try another way. ${mustRead(door)}`;
 }
 

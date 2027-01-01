@@ -16,6 +16,7 @@ import {
   value,
 } from "./lib.mjs";
 import { deals, truth } from "./data.mjs";
+import { ENVIRONMENT } from "../src/lib/env.mjs";
 import { json as readJson } from "../src/lib/json.mjs";
 import { wholeLines } from "../src/lib/text.mjs";
 import { pass } from "../src/doors/pass.mjs";
@@ -251,6 +252,7 @@ test("a door is closed until the user opens it, and it closes again when it lead
     added,
     "it is closed",
     "Only the user can open it",
+    `put this in ${ENVIRONMENT}`,
     `SIEVEBOX_ALLOW: ${mine}`,
     "CRM_TOKEN: the key",
     `It leads to ${URL_OF_API}. It sends there the key that is in CRM_TOKEN. It lets a script ask: POST /v2/deals/search, GET /v2/**. A POST can write`,
@@ -262,7 +264,7 @@ test("a door is closed until the user opens it, and it closes again when it lead
       await closed.call("run", { code }),
       await closed.call("door", { action: "test", name: "crm", path: "/v2/deals" }),
     ]
-  ) ok(answer.includes('The door "crm" is closed') && answer.includes(mine), answer);
+  ) has(answer, 'The door "crm" is closed', mine, `in ${ENVIRONMENT}`);
   ok(
     (await closed.call("door", { action: "list" })).includes(
       `crm (api, closed: the user must add ${mine} to SIEVEBOX_ALLOW)`,
@@ -792,7 +794,11 @@ test("a door that is not right is refused, with the reason", async () => {
 
 test("the tool door: the guide, the test of a door, and the list that every agent reads", async () => {
   const { data, server } = await start();
-  ok((await server.call("door", { action: "guide" })).includes('"key": the NAME of an environment variable'));
+  has(
+    await server.call("door", { action: "guide" }),
+    '"key": the NAME of an environment variable',
+    `The user puts both in ${ENVIRONMENT}`,
+  );
   const tested = await server.call("door", {
     action: "test",
     name: "crm",
@@ -993,7 +999,7 @@ test("the demo: a door to an API on this machine. The source holds 363,126 chara
 test("with no key, the error names the variable and asks nobody for the key", async () => {
   const { server, run } = await start([CRM], {});
   const answer = await run('result = await sources.crm.get("/v2/deals")');
-  ok(answer.includes("CRM_TOKEN") && answer.includes("Do not ask for the key in the chat"), answer);
+  has(answer, `put CRM_TOKEN in ${ENVIRONMENT}`, "Do not ask for the key in the chat");
   await server.close();
 });
 

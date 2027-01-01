@@ -71,7 +71,10 @@ export function exists(path) {
     return false;
   }
 }
-/** The processes that still run this file of the plugin: a text with their numbers, or "". */
+/**
+ * The processes that still run this file of the plugin: a text with their numbers, or "". It sees those of
+ * every test file of this clone: run the test files one after the other, as `deno test` does.
+ */
 export async function stillRuns(file) {
   const args = ["-f", new URL(`../src/${file}`, import.meta.url).href];
   const { stdout } = await new Deno.Command("pgrep", { args, stdout: "piped", stderr: "null" }).output();

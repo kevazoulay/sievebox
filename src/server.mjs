@@ -63,7 +63,7 @@ const methods = {
   "initialize": (params) => ({
     protocolVersion: params?.protocolVersion ?? "2025-06-18",
     capabilities: { tools: { listChanged: true } },
-    serverInfo: { name: "sievebox", version: "0.5.0" },
+    serverInfo: { name: "sievebox", version: "0.5.1" },
     instructions: instructions(),
   }),
   "ping": () => ({}),

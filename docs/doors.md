@@ -92,7 +92,7 @@ The server uses an answer of a source again for ten minutes: the next script doe
 
 ## The pass
 
-A door is saved closed. Only you can open it: you put its pass in `SIEVEBOX_ALLOW`, in the environment of your agent, and you start the agent again. Several doors: one pass after the other, with commas.
+A door is saved closed. Only you can open it: you put its pass in `SIEVEBOX_ALLOW`, in the environment of your agent (in Claude Code: the `env` block of `~/.claude/settings.json`), and you start the agent again. Several doors: one pass after the other, with commas.
 
 `pipedrive@3e5849e29c40c7819cbd3c9d18a4eea6` is a pass: the name of the door, and a fingerprint (the first 32 characters of a SHA-256 hash) of where it leads, which key and which fixed headers it sends, what it reads, its file or its command, and its `about` field. If any of these changes, the pass changes, and the door is closed again. The `pages` and `notes` fields are not in the fingerprint: an agent can change them on an open door.
 

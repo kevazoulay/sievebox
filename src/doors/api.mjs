@@ -1,6 +1,6 @@
 // An API on the web: the request with the key of the door, and the answer with no key in it.
 import { clean, cleanAll, formsOf, isTooShort, SHORTEST } from "../guards/key.mjs";
-import { env } from "../lib/env.mjs";
+import { env, ENVIRONMENT } from "../lib/env.mjs";
 import { json } from "../lib/json.mjs";
 import { sleep } from "../lib/time.mjs";
 import { MOST_TEXT, quoted, textOf, tooBig } from "./limits.mjs";
@@ -9,8 +9,8 @@ import { MOST_TEXT, quoted, textOf, tooBig } from "./limits.mjs";
 function wrongKey(door, secret) {
   const name = door.key.env;
   if (!secret) {
-    return `The key of the door "${door.name}" is not set. The user must put ${name} in the environment of the agent, ` +
-      "and start it again. Do not ask for the key in the chat.";
+    return `The key of the door "${door.name}" is not set. The user must put ${name} in ${ENVIRONMENT}, ` +
+      "and start the agent again. Do not ask for the key in the chat.";
   }
   if (isTooShort(secret)) {
     return `The key in ${name} has under ${SHORTEST} characters. sievebox cannot keep such a short key out of the answers, ` +

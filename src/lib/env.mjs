@@ -8,3 +8,10 @@ export function env(name) {
     return "";
   }
 }
+
+/**
+ * Where the user sets a variable, in the words that an agent reads. With "the environment" alone, an agent
+ * told its user to write export lines in a file of the shell.
+ */
+export const ENVIRONMENT =
+  'the environment of the agent (in Claude Code: the "env" block of ~/.claude/settings.json)';

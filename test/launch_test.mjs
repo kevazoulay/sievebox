@@ -14,6 +14,7 @@ import {
   tableOf,
   test,
 } from "./lib.mjs";
+import { ENVIRONMENT } from "../src/lib/env.mjs";
 import { LABELS } from "../src/records/fields.mjs";
 
 const commands = Object.fromEntries(
@@ -218,6 +219,12 @@ test("the tests of the lab are skipped on a machine that has no Docker", async (
   Deno.removeSync(empty);
   const said = new TextDecoder().decode(stdout) + new TextDecoder().decode(stderr);
   ok(code === 0 && /\| 0 failed \| \d+ ignored/.test(said), said);
+});
+
+// An agent that read only "the environment" told its user to write in a file of the shell.
+test("the pages and the texts for the agent name the same place for a key and a pass", () => {
+  const place = (text) => text.replace(/[`"]/g, "").match(/\(in Claude Code: [^)]+\)/)[0];
+  for (const page of ["README.md", "docs/doors.md"]) same(place(readFile(page)), place(ENVIRONMENT));
 });
 
 test("the README counts the tests and the label words as the code does", () => {
