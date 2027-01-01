@@ -78,7 +78,7 @@ The door is saved, and it is closed. **Only you can open a door.** The agent giv
 "SIEVEBOX_ALLOW": "pipedrive@3e5849e29c40c7819cbd3c9d18a4eea6"
 ```
 
-Then you start the agent again. The key never goes in the chat. A pass ends with a SHA-256 fingerprint of the door: where it leads, which key and fixed headers it sends, what it reads, and its line `about`. If one of them changes, the pass changes, and the door is closed again.
+Then you start the agent again. The key never goes in the chat. A pass ends with a SHA-256 fingerprint of the door: where it leads, which key and fixed headers it sends, what it reads, and its `about` field. If one of them changes, the pass changes, and the door is closed again.
 
 Five doors are ready: `demo`, `museum`, `pipedrive`, `hubspot` and `meta_ads`. A database is a door too. More in [docs/doors.md](docs/doors.md).
 
