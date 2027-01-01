@@ -14,6 +14,8 @@ These numbers come from the tests. The tests run the server and the hook with th
 
 Every answer of the test scripts was right. Those scripts are fixed: the tests do not check what an agent writes. I built the CRM tests from the public API docs: these numbers do not come from a real account.
 
+In two full sessions of the demo with Claude Code 2.1.358, the agent wrote its own script: the result had 337 and 360 characters. With the answer of the tool `door`, which it read when it added the door, the agent read about 5,500 characters.
+
 Every connector page in these tests has under 50,000 characters. Over that size, Claude Code itself saves a result to a file and gives Claude the path, unless the connector sets a higher limit.
 
 On a Mac laptop, one hook takes about 25 milliseconds, and one script on 1,000 records about 20.

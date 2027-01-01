@@ -11,7 +11,7 @@
 
 sievebox is a small MCP server for coding agents: Claude Code, Codex, OpenCode. Your agent stops reading lists. It writes a short script, a closed box runs the script on your sources, and only the answer comes back.
 
-- **Fewer tokens.** In the demo below, the source holds 362,478 characters of records: about 90,000 tokens, at 4 characters per token. The agent reads under 250 characters: about 60 tokens.
+- **Fewer tokens.** In the demo below, the source holds 362,478 characters of records: about 90,000 tokens, at 4 characters per token. The agent does not read them. It reads the result of its script: a few hundred characters.
 - **Any source.** An API or a database is a "door": one small file. Your agent writes it from the documentation of the API.
 - **A closed box.** The script has no files, no network and no keys. It reaches a source only through its door, and a door only allows the reads that it lists.
 - **Your other MCP servers too.** In Claude Code, sievebox also catches a big list from an MCP server that has no door: [docs/connectors.md](docs/connectors.md).
