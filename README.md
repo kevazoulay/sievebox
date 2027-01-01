@@ -115,7 +115,7 @@ The details: [what is safe, and what is not](docs/safety.md). The numbers: [what
 deno test -A test/
 ```
 
-157 tests, with fake data only. Stop the demo API first: one test starts its own on port 8787.
+158 tests, with fake data only. Stop the demo API first: one test starts its own on port 8787.
 
 ## License
 

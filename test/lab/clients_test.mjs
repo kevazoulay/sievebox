@@ -268,9 +268,12 @@ function mysqlLike(name) {
 
 const text = (bytes) => new TextDecoder().decode(bytes);
 async function docker(...args) {
-  const { success, stdout, stderr } = await new Deno.Command("docker", { args, stdin: "null" }).output()
-    .catch(() => ({ success: false }));
-  return { success, out: text(stdout) + text(stderr) };
+  try {
+    const { success, stdout, stderr } = await new Deno.Command("docker", { args, stdin: "null" }).output();
+    return { success, out: text(stdout) + text(stderr) };
+  } catch { // no Docker on this machine: output() throws at once, before it gives a promise
+    return { success: false, out: "" };
+  }
 }
 const boxOf = ({ box }) => `sievebox-lab-${box}`;
 /** A copy works also in an image that has no shell. */

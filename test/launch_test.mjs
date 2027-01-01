@@ -208,6 +208,18 @@ test("a script is quick", async () => {
   await mcp.close();
 });
 
+test("the tests of the lab are skipped on a machine that has no Docker", async () => {
+  const empty = Deno.makeTempDirSync(); // a PATH with no program in it
+  const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+    args: ["test", "-A", "test/lab/"],
+    cwd: ROOT,
+    env: { PATH: empty, NO_COLOR: "1" },
+  }).output();
+  Deno.removeSync(empty);
+  const said = new TextDecoder().decode(stdout) + new TextDecoder().decode(stderr);
+  ok(code === 0 && /\| 0 failed \| \d+ ignored/.test(said), said);
+});
+
 test("the README counts the tests and the label words as the code does", () => {
   const files = [...Deno.readDirSync(`${ROOT}/test`)].map((file) => file.name);
   const testsIn = (file) =>
