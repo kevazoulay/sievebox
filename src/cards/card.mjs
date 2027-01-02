@@ -119,8 +119,10 @@ function aroundLines({ found, around }, isFirst) {
 
 /** Is this the whole list? Claude must know it before it counts. */
 function moreLines({ call }, isFirst) {
-  const { n, more, total, maybe, reached } = call;
+  const { n, more, total, maybe, reached, usual, isPart } = call;
   return [
+    isPart && "The source gives an error beside these records: some of them can be missing. " +
+      "Read it in `around` before you count or add.",
     isFirst && total !== null && total > n &&
     `The source has ${count(total)} records in total: this call gave ${count(n)}.`,
     isFirst && maybe > n &&
@@ -130,7 +132,7 @@ function moreLines({ call }, isFirst) {
     (isFirst
       ? "NOT COMPLETE: the source has more records. Get the next pages before you count or add."
       : "More pages exist."),
-    more === null && total === null && reached &&
-    "This call returned exactly its limit: there may be more records. Check before you count or add.",
+    more === null && !(total > n) && (reached || (isFirst && usual)) &&
+    "This call returned a full page: there may be more records. Check before you count or add.",
   ];
 }

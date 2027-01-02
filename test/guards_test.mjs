@@ -389,6 +389,16 @@ const REASONS = [
   ["trino", "with session a = 1 select 1", "a word does more than read."],
 ];
 
+test("a long query does not stop its guard", () => {
+  for (const sign of ["1", "1.", "\n", " \n", "a.", "cluster", "_to_xml"]) {
+    const query = `select ${sign.repeat(90_000 / sign.length)}`, before = performance.now();
+    try {
+      guard(query, rowOf({ sqlite: "/x.db" }));
+    } catch { /* a refusal is an answer too */ }
+    ok(performance.now() - before < 300, `${JSON.stringify(sign)} took ${performance.now() - before} ms`);
+  }
+});
+
 test("a refusal names the one thing that it refused, and never a text of the query", () => {
   for (const [program, query, reason] of REASONS) {
     const row = rowNamed(program);
@@ -583,6 +593,25 @@ const KEYS = [
   },
   { what: "coded as Python does: / stays", key: SLASH_KEY, said: ["abcd/efgh%2Bij%3D%3D"], read: ["[key]"] },
   {
+    what: "an address that codes some signs only, as a redirect does",
+    key: "fake^pass+word{0123}",
+    said: ["/v2/fake^pass+word%7B0123%7D/deals"],
+    read: ["/v2/[key]/deals"],
+  },
+  {
+    what: "an address in an address",
+    key: SLASH_KEY,
+    said: [encodeURIComponent(`k=${encodeURIComponent(SLASH_KEY)}`)],
+    read: ["k%3D[key]"],
+  },
+  { what: "a letter with an accent", key: "clé-secrète", said: ["cl%C3%A9-secr%c3%a8te"], read: ["[key]"] },
+  {
+    what: "JSON in a text",
+    key: SLASH_KEY,
+    said: [String.raw`{"k":"abcd\/efgh+ij\u003d\u003D"}`],
+    read: ['{"k":"[key]"}'],
+  },
+  {
     what: "the key as a name",
     key: "abcdef123456",
     said: { abcdef123456: 1, list: [{ deep: "abcdef123456" }] },
@@ -594,6 +623,13 @@ const KEYS = [
     said: { k: 1234567890123, n: 5 },
     read: { k: "[key]", n: 5 },
   },
+  {
+    what: "a key with a word before it, as its header wants",
+    key: "Token token=fake-0123456789",
+    said: ["bad: fake-0123456789", "bad: Token token=fake-0123456789"],
+    read: ["bad: [key]", "bad: [key]"],
+  },
+  { what: "a short text with a word before it", key: "Token abc1234", said: ["abc1234"], read: ["abc1234"] },
   {
     what: "a basic pair in base64",
     place: "basic",
@@ -648,12 +684,18 @@ test("the longest form of a key goes first, and a text with no key does not chan
   same(cleanAll({ a: null, b: true, c: 1.5, d: ["x"] }, forms), { a: null, b: true, c: 1.5, d: ["x"] });
 });
 
+test("a long run of the signs that a code starts with does not stop the guard of a key", () => {
+  const forms = formsOf("/%abcd/efgh", "header"), from = Date.now();
+  for (const run of ["\\", "%25", "%", "/", "/%"].map((sign) => sign.repeat(1_000_000))) {
+    same(clean(run, forms) === run, true);
+  }
+  ok(Date.now() - from < 3000, `it took ${Date.now() - from} ms`);
+});
+
 test("a key under 8 characters is too short to keep out of an answer", () => {
   same([isTooShort("abc1234"), isTooShort("abcd1234")], [true, false]);
-  ok(
-    !formsOf("reader:abc1234", "basic").includes("abc1234"),
-    "a short password would be taken out of the data",
-  );
+  // a short password would be taken out of the data
+  same(clean("abc1234", formsOf("reader:abc1234", "basic")), "abc1234");
 });
 
 // ---------------------------------------------------------------- what a door can be

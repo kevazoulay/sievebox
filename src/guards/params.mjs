@@ -1,12 +1,13 @@
 // The parameters of a request: what a script can give, and the text of each one in the address.
-import { literal } from "../lib/json.mjs";
+import { literal, plain } from "../lib/json.mjs";
 
 /**
  * Throws when the parameters are not an object of names and values. A text has no names, and JSON turns a
- * URLSearchParams or a Map into {}: the filter would be lost, and the list would look right.
+ * URLSearchParams or a Map into {}: the filter would be lost, and the list would look right. The same for the form of
+ * other libraries: { params: { status: "won" } }.
  */
 export function checkParams(params) {
-  if (params != null && !literal(params)) {
+  if (params != null && (!literal(params) || plain(params.params))) {
     throw new Error('params is an object of names and values: { status: "won" }.');
   }
 }

@@ -23,7 +23,7 @@ Say: *Add Pipedrive to sievebox.* In Claude Code you can also type `/sievebox:ad
 | `url` | The address of the API. The door reaches this host only. |
 | `key` | The name of the variable that holds the key, and where the key goes: `header`, `query`, `bearer` or `basic`. |
 | `read` | What a script can ask: `GET` paths, and a `POST` path only when it reads, such as a search. A `POST` rule ends with a fixed word: no `**`. |
-| `pages` | Where the answer holds its list, and how the next page is asked. |
+| `pages` | Where the answer holds its list, and how the next page is asked. In a list of links, the name of a link is its relation: `links.next.href`. |
 | `notes` | What the agent must know: the main lists, the biggest page, the traps. |
 | `headers` | 1 to 5 fixed values, for an API that refuses a request that does not name its application: `"headers": { "x-app": "my-project" }`. These values are not secret. |
 
@@ -86,9 +86,9 @@ I ran the real programs: psql 17.12, mysql 8.4.13, mariadb 11.4.14, clickhouse 2
 
 ## In a script
 
-`sources.pipedrive.all("/api/v2/deals")` gives every record of a list, all its pages. A list that does not end after 100,000 records or 500 pages is an error, because a part of a list looks like the whole list: `all(path, params, { max: 1000 })` takes the first records only. A list that turns its pages by an offset or by a page number ends at an empty page: if the source gives an error there, write the loop with `get()`. One script can read several sources and join them: the deals of a CRM with the rows of a database. `describe(records)` shows the fields with masked values, so the agent learns a source without reading it.
+`sources.pipedrive.all("/api/v2/deals")` gives every record of a list, all its pages. A list that does not end after 100,000 records or 500 pages is an error, because a part of a list looks like the whole list: `all(path, params, { max: 1000 })` takes the first records only. A list that turns its pages by an offset or by a page number ends at an empty page, or at an error when the page before said that it was the last one. If the source gives an error there and said nothing before, write the loop with `get()`. One script can read several sources and join them: the deals of a CRM with the rows of a database. `describe(records)` shows the fields with masked values, so the agent learns a source without reading it.
 
-The server uses an answer of a source again for ten minutes: the next script does not ask the source again. If a script reads one page of ten, the note says: "NOT COMPLETE: the last answer of /deals said that more pages exist". If a script catches an error and goes on, the note counts it: "1 question got an error". If more records came than the source counts, it says: "SOME RECORDS CAN COME TWICE".
+The server uses an answer of a source again for ten minutes: the next script does not ask the source again. In a scroll, the same question gets the next page: those answers are never used again. If a script reads one page of ten, the note says: "NOT COMPLETE: the last answer of /deals said that more pages exist". If a script catches an error and goes on, the note counts it: "1 question got an error". A busy source can also answer "Too many requests" as if all went well: the note then says "1 answer with no record, but a message or a text: check it". If more records came than the source counts, or if two page numbers gave the same page, it says that some records come twice.
 
 ## The pass
 

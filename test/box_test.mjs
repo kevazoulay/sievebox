@@ -244,6 +244,16 @@ test("when the server stops, a script that loops is killed at once", async () =>
   same(await stillRuns("box/inside.mjs"), "");
 });
 
+test("when the server is killed, a script that waits between two steps ends too", async () => {
+  const server = new Server(data);
+  const code = "for (let i = 0; i < 600; i++) await new Promise((done) => setTimeout(done, 10))";
+  server.run([], code).catch(() => {});
+  while (!await stillRuns("box/inside.mjs")) await wait(20);
+  await wait(300); // the script runs now
+  server.child.kill("SIGKILL");
+  ok(await until(async () => !await stillRuns("box/inside.mjs"), 2000), "the script still runs");
+});
+
 test("when the server stops, no new process starts", async () => {
   const pipe = new URL("../src/lib/pipe.mjs", import.meta.url).href;
   const code = `import { endAll, start } from ${JSON.stringify(pipe)};

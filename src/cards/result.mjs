@@ -7,15 +7,15 @@ import { plain, sorted } from "../lib/json.mjs";
 import { count } from "../lib/numbers.mjs";
 import { clip, plural } from "../lib/text.mjs";
 import { sleep } from "../lib/time.mjs";
-import { edgesOf, hasMore, isTroubled, marksOf, total } from "../records/around.mjs";
+import { edgesOf, hasMore, isPart, isTroubled, marksOf, onlyTalks, total } from "../records/around.mjs";
 import { fieldsOf } from "../records/fields.mjs";
 import { isCode } from "../records/mask.mjs";
 import { findRows, outside, reading } from "../records/records.mjs";
-import { flat, hasOwnLimit, sizeOf } from "../records/args.mjs";
+import { asksFor, flat, hasOwnLimit, isScroll, isUsual } from "../records/args.mjs";
 import { cardOfFields, cardOfRecords, OUR_TOOLS } from "./card.mjs";
 import { dictionary } from "./dictionary.mjs";
 import { note } from "./log.mjs";
-import { isFirstPage, placeOf, startOf } from "../records/paging.mjs";
+import { isFirstPage, marksInLink, placeOf, startOf } from "../records/paging.mjs";
 import { read, textsOf } from "./response.mjs";
 import { hasEnded } from "./session.mjs";
 import { addCall, dropPagesAfter, learnNames, namesOf, saveCall, tablesOf } from "./tables.mjs";
@@ -27,6 +27,7 @@ const MOST_BESIDE = 2000, MOST_BESIDE_SHARE = 1 / 5;
 const MOST_PROSE_SHARE = 1 / 2, MOST_TEXT_SHARE = 0.15;
 // An older page is from an earlier run: after a change at the source, and when the search starts again.
 const OLD_AFTER_CHANGE = 5000, OLD_AFTER_RESTART = 60_000; // milliseconds
+const WAIT = 400; // milliseconds, for the page before this one
 const isOn = (name) => /^(1|true|yes|on)$/i.test(env(name));
 
 /** Returns what Claude Code must put in place of the result, or nothing to leave it alone. */
@@ -71,11 +72,13 @@ async function cardFor({ tool_name: tool, tool_input, tool_response, session_id:
   const list = n ? dictionary(rows) : null, fields = fieldsOf(rows);
   const doubt = old ? null : whyNot(answer, found, list, fields.lines, size);
   if (doubt) return leave(doubt);
-  if (old && !n && isTroubled(found.rest)) return leave("an empty page with an error");
+  if (old && !n && (isTroubled(found.rest) || onlyTalks(answer.value, found.rest))) {
+    return leave("an empty page with an error");
+  }
 
   const where = place ?? startOf(args), unit = old?.unit ?? where.unit;
   const table = old?.name ?? await nameOf(session, tool, args);
-  const call = await callOf(args, where, found);
+  const call = { ...await callOf(args, where, found), isPart: isPart(answer.value, found.path) };
   // its tables are gone, and no new one must stay
   if (await hasEnded(session)) return leave("the session ended");
   const hasAround = answer.around || found.path.length;
@@ -93,7 +96,7 @@ async function cardFor({ tool_name: tool, tool_input, tool_response, session_id:
 
 /** Saves a page in its table, and returns its card. `list`: what the records say, if they describe fields. */
 async function savePage(info, reader, page, list) {
-  const { table, call, fields, found, around } = page, { session, tool, unit } = info;
+  const { table, call, fields, found, around } = page, { session, tool } = info;
   const connector = tool.split("__").slice(0, 2).join("__");
   if (list) {
     const codes = list.filter((field) => isCode(field.code)).map(({ code, label }) => [code, label]);
@@ -101,7 +104,7 @@ async function savePage(info, reader, page, list) {
   }
   const body = { rows: found.rows, around };
   const saved = saveCall(table, info, call, body, fields.lines, reader);
-  const isStart = isFirstPage(call, unit), gone = dropOldPages(table, call, saved, isStart);
+  const isStart = isFirstPage(call), gone = dropOldPages(table, call, saved, isStart);
   if (list) return cardOfFields(table, list);
   const labels = await namesOf(session, connector);
   return cardOfRecords({ ...page, saved, gone, isStart, labels });
@@ -112,9 +115,10 @@ async function savePage(info, reader, page, list) {
  * can come before the first one: it waits a little.
  */
 async function findPlace(session, tool, args) {
-  const find = () => placeOf(tablesOf(session, tool), args);
+  const find = () => placeOf(tablesOf(session, tool), args), { late } = startOf(args);
+  const end = Date.now() + WAIT;
   let place = find();
-  for (let i = 0; !place && startOf(args).late && i < 8; i++) {
+  while (!place && late && Date.now() < end) {
     await sleep(50);
     place = find();
   }
@@ -141,15 +145,33 @@ async function nameOf(session, tool, args) {
 }
 
 /** What sievebox keeps of a call, beside its records. */
-async function callOf(args, { order, first, late, turn }, { rows, rest }) {
-  const n = rows.length, reached = n > 0 && n === sizeOf(flat(args));
+async function callOf(args, { order, first, late, turn, isGuess }, { rows, rest }) {
+  const n = rows.length, reached = n > 0 && asksFor(args, n);
   // A query that sets its own LIMIT: "done" then only says that this slice is whole, so sievebox does not
   // know if there is more.
   const isSlice = reached && hasOwnLimit(args);
   const { more, sure } = isSlice ? { more: null } : hasMore(rest);
   const { count: said, maybe } = isSlice ? { count: null } : total(rest, rows);
-  const id = await hash(sorted(args), 12), marks = marksOf(rest), edges = edgesOf(rows);
-  return { id, args, n, marks, edges, order, first, late, turn, more, sure, total: said, maybe, reached };
+  // in a scroll, the same call gets the next page: its records tell it
+  const id = await hash(isScroll(args) ? [sorted(args), rows] : sorted(args), 12), edges = edgesOf(rows);
+  // what the call itself sent is no mark: the link of the next page can hold its filters again
+  const sent = new Set([...flat(args).values()].map(({ v }) => String(v)));
+  const marks = marksOf(rest).flatMap((mark) => [mark, ...marksInLink(mark).filter((v) => !sent.has(v))]);
+  const place = { order, first, late, turn, isGuess };
+  return {
+    id,
+    args,
+    n,
+    marks,
+    edges,
+    ...place,
+    more,
+    sure,
+    total: said,
+    maybe,
+    reached,
+    usual: isUsual(rows, args, said),
+  };
 }
 
 /**

@@ -1,32 +1,38 @@
 // Reads the small facts around the records: is there a next page, how many records exist, what went wrong.
 // `facts` is a flat object: { "paging.next_cursor": "abc", "total": 1200 }.
-import { plain } from "../lib/json.mjs";
+import { json, plain, unpacked } from "../lib/json.mjs";
 import { norm } from "../lib/text.mjs";
 import { mask } from "./mask.mjs";
-import { canBeId, ID_NAMES } from "./records.mjs";
+import { canBeId, ID_NAMES, isErrorName } from "./records.mjs";
 
-const lastOf = (path) => path.split(".").at(-1).replaceAll("-", "_"); // total-results
+// total-results, and "opensearch:totalResults" or "@total" where the source wrote XML before
+const lastOf = (path) => path.split(".").at(-1).replace(/^(@|\w+:)/, "").replaceAll("-", "_");
 const parentOf = (path) => path.split(".").slice(0, -1).join(".");
 const last2 = (path) => path.split(".").slice(-2).join(".").replaceAll("-", "_"); // has-more
+const depthOf = (path) => path.split(".").length;
 
 // ---------------------------------------------------------------- the next page
 
 // The names that sources give to the mark of their next page: a cursor, a link, the next offset.
 const MARKS =
-  "cursor token page page_?token page_?ur[il] records_?url start offset ur[il] href link marker " +
-  "continuation_?token";
+  "cursor token page (page|records?|results?|collection)_?(token|cursor|ur[il]|href|link|number) " +
+  "start_?(at|index)? offset skip from ur[il] href link marker batch continuation_?token";
 const NEXT = new RegExp(
-  String.raw`(next_?(${MARKS.replaceAll(" ", "|")})|next\.((starting_?)?after|href|link)` +
+  String.raw`(next_?(${MARKS.replaceAll(" ", "|")})|next\.((starting_?)?after|href|link|url)` +
     String.raw`|(^|\.)(_*next|more_\w+_url)|continue)$`,
   "i",
 );
 const OFFSET = /(^|\.)(offset|data\.after)$/i; // a cursor when it is a text, as in Airtable and in Reddit
 // no "next" in the name: it can also be the mark of this page
-const BARE = /(^|\.)(cursor|bookmark|page_?token|continuation_?token)$/i;
-const END_CURSOR = /(end_?cursor|cursors\.after|scroll_?id)$/i;
-const SAYS_MORE =
-  /((^|\.|ha(s|ve)_?)more(_?(page|item|record|result)s?|_items_in_collection)?|has_?next(_?page)?)$/i;
-const SAYS_END = /((^|\.)(is_?last(_?page)?|last_?page)|end_of_stream)$/i;
+const BARE = /(^|\.)\$?(cursor|bookmark|continuation|(page|skip|continuation)_?token)$/i;
+const END_CURSOR = /((end|after)_?cursor|cursors\.after|scroll_?(id|param))$/i;
+const SAYS_MORE = new RegExp(
+  String
+    .raw`((^|\.|(ha(s|ve)|is)_?)more(_?(page|item|record|result|data|row)s?)?(_?(available|in_collection))?` +
+    "|has_?next(_?page)?|exceeded_?transfer_?limit)$",
+  "i",
+);
+const SAYS_END = /((^|\.)(is_?last(_?page)?|last_?page)|end_?of_?(stream|records|results|list|data))$/i;
 const IS_CUT = /(truncated|incomplete_results)$/i, IS_DONE = /(^|\.)(done|last)$/i;
 const DYNAMO_KEY = /(^|\.)LastEvaluatedKey\./i;
 
@@ -55,11 +61,12 @@ export function edgesOf(rows) {
 // The signs of a next page, from the strongest kind to the weakest. In one kind, one "more" wins.
 //   flag    "has_more" says it in so many words: a source can give a cursor on its last page too.
 //   cursor  most sources give one only when a next page exists.
+//   pages   the number of this page, and the number of all the pages.
 //   state   "done" can speak of a job, and "truncated" of a text: only what they say of "more" is a flag.
 //   number  some sources give a "next_offset" on every page.
 //   end     an empty mark of a next page.
 //   bare    a "cursor" can also be the mark of this page.
-const KINDS = ["flag", "cursor", "state", "number", "end", "bare"];
+const KINDS = ["flag", "cursor", "pages", "state", "number", "end", "bare"];
 const state = (more) => ({ kind: more ? "flag" : "state", more });
 
 /** What one fact says of a next page: the kind of the sign, and if there is more. */
@@ -83,53 +90,81 @@ function signOf(path, v) {
 
 /**
  * Does the source have more? `more`: true, false, or null if it does not say. `sure`: it says so in so many
- * words (has_more). A next offset alone is a weaker sign: some sources always give one.
+ * words (has_more). A next offset alone is a weaker sign: some sources always give one. `isEnd`: it says that the
+ * list ends here. To say nothing more of a next page is not enough, and "truncated: false" can speak of a text.
  */
 export function hasMore(facts) {
-  const signs = [], page = factOf(facts, "page", "currentpage");
+  const signs = Object.entries(facts).map(([path, v]) => ({ ...signOf(path, v), depth: depthOf(path) }))
+    .filter(({ kind }) => kind);
+  const page = factOf(facts, "page", "currentpage");
   const pages = factOf(facts, "totalpages", "totalpage", "pagecount", "lastpage", "pages");
-  if (Number.isInteger(page) && Number.isInteger(pages)) signs.push(state(page < pages));
-  let top = Infinity; // how deep the highest mark of a next page stands
-  for (const [path, v] of Object.entries(facts)) {
-    const sign = signOf(path, v), depth = path.split(".").length;
-    if (sign) signs.push({ ...sign, depth });
-    if (["cursor", "number"].includes(sign?.kind)) top = Math.min(top, depth);
+  if (Number.isInteger(page.v) && Number.isInteger(pages.v)) {
+    signs.push({ kind: "pages", more: page.v < pages.v, depth: pages.depth });
   }
-  // A flag that says "end" under that mark speaks of something else, such as the values of a filter.
+  // A flag that says "end" under a mark of a next page speaks of something else, such as the values of a filter.
+  const isMarkOfNext = ({ kind, more }) => more && ["cursor", "pages", "number"].includes(kind);
+  const top = signs.filter(isMarkOfNext).reduce((least, { depth }) => Math.min(least, depth), Infinity);
   const said = signs.filter(({ kind, more, depth }) => kind !== "flag" || more || depth <= top);
   const strongest = KINDS.find((kind) => said.some((sign) => sign.kind === kind));
   const more = strongest ? said.some((sign) => sign.kind === strongest && sign.more) : null;
-  return { more, sure: strongest === "flag" };
+  return {
+    more,
+    sure: strongest === "flag",
+    isEnd: more === false && ["flag", "pages", "end"].includes(strongest),
+  };
 }
 
-/** The first fact with one of these names, wherever it stands. */
+/** The first fact with one of these names, wherever it stands: its value, and how deep it is. */
 function factOf(facts, ...names) {
   const isNamed = ([path]) => names.includes(lastOf(path).toLowerCase().replace(/[^a-z]/g, ""));
-  return Object.entries(facts).find(isNamed)?.[1];
+  const [path = "", v] = Object.entries(facts).find(isNamed) ?? [];
+  return { v, depth: depthOf(path) };
 }
 
 // ---------------------------------------------------------------- the total
 
-const TOTAL = /^total(_?(size|count|number|records|results|items|entries|elements|hits|rows))?$/i;
-const COUNT = /^(count|(record|result|row)_?count|num_?(rows|found)|nb_?hits)$/i; // it can also count this page only
+const THINGS = "(record|result|item|row|object|document|doc|hit|entrie|element|matche)s?";
+const TOTAL = new RegExp(
+  `^((estimated_?)?total(_?(size|count|number|found|${THINGS}(_?count)?))?` +
+    "|(num_?rows|results|hits)_?total|records_?filtered)$", // "recordsTotal" counts them before the filter
+  "i",
+);
+const ESTIMATE = /estimate/i; // estimated_total, resultSizeEstimate
+// it can also count this page only
+const COUNT = new RegExp(
+  `^_*(count|${THINGS}_?count|(num(ber)?|nb)_?(of_?)?(${THINGS}|found|matched)|found|hits)$`,
+  "i",
+);
 const MONEY = /(amount|subtotal|tax|vat|price|balance|currency|paid|due)$/i;
 
 /**
  * The number of records that the source says it has: `count`. A bare "total" can be an amount too. Then it is
- * `maybe`, and Claude is told so.
+ * `maybe`, and Claude is told so. The same for an estimate, and for one that is bigger than the count beside it.
  */
 export function total(facts, rows) {
   const numbers = Object.entries(facts)
     .map(([path, fact]) => ({ path, v: /^\d+$/.test(fact) ? Number(fact) : -1 })) // it can come as a text
     .filter(({ v }) => v >= rows.length);
-  // The most exact name wins: a bare "total" can also be an amount, or the parts of a search engine.
+  // The most exact name wins: a bare "total" can also be an amount, or the parts of a search engine. The facts come
+  // from the nearest to the farthest: a count beside the list wins over a bare total that stands deeper.
+  const bare = numbers.find(({ path }) => isBare(path));
+  const counted = numbers.find(({ path, v }) => v > rows.length && isCount(path, facts));
   const found = numbers.find(({ path }) => isTotal(path) && !isBare(path)) ??
-    numbers.find(({ path }) => isBare(path)) ??
-    numbers.find(({ path, v }) => v > rows.length && isCount(path, facts));
+    (bare && !(counted && depthOf(counted.path) < depthOf(bare.path)) ? bare : counted);
   if (!found) return { count: null, maybe: null };
   const { path, v } = found;
-  return canBeAmount(path, v, facts, rows) ? { count: null, maybe: v } : { count: v, maybe: null };
+  if (ESTIMATE.test(lastOf(path)) || canBeAmount(path, v, facts, rows)) return { count: null, maybe: v };
+  // In Pixabay, "total" counts every image, and "totalHits" counts those that it gives: 500 at most.
+  const isBigger = bare?.v > v && parentOf(bare.path) === parentOf(path) &&
+    !canBeAmount(bare.path, bare.v, facts, rows);
+  return { count: v, maybe: isBigger ? bare.v : null };
 }
+
+/** Does the source count no record at all? */
+export const saysNone = (facts) =>
+  Object.entries(facts).some(([path, v]) =>
+    String(v) === "0" && (isTotal(path) || [COUNT, ESTIMATE].some((names) => names.test(lastOf(path))))
+  );
 
 /**
  * Did as many records come as the source counts? A total that is not bigger than any page counts one page, and a
@@ -143,8 +178,9 @@ export const isReached = (total, records, sizes) =>
 export const isPassed = (total, records, sizes) =>
   records > total && total % 1000 !== 0 && sizes.every((size) => size < total);
 
-const isBare = (path) => /^total$/i.test(lastOf(path));
-const isTotal = (path) => TOTAL.test(lastOf(path)) || /(^|\.)total\.value$/i.test(path);
+const TIME = /(time|timing|duration|latency)\w*\.total$/i; // milliseconds
+const isBare = (path) => /^total$/i.test(lastOf(path)) && !TIME.test(path);
+const isTotal = (path) => (TOTAL.test(lastOf(path)) && !TIME.test(path)) || /(^|\.)total\.value$/i.test(path);
 
 /** A "count" beside a "start" is the size of a page, and not a number of records. */
 function isCount(path, facts) {
@@ -158,7 +194,7 @@ function canBeAmount(path, v, facts, rows) {
   const isBeside = (other) => other !== path && parentOf(other) === parentOf(path);
   if (Object.keys(facts).some((other) => isBeside(other) && MONEY.test(other))) return true;
   const sums = {};
-  for (const row of rows) {
+  for (const row of rows.filter(plain)) {
     for (const [name, x] of Object.entries(row)) {
       const amount = ["number", "string"].includes(typeof x) ? Number(x) : NaN; // some sources give it as a text
       if (!Number.isNaN(amount)) sums[name] = (sums[name] ?? 0) + amount;
@@ -189,22 +225,95 @@ function isReadable(path, v) {
   return isMark(path, v) && !/\s/.test(v) && (!v.includes("@") || /^(https?:)?\//.test(v));
 }
 
+/**
+ * Does an error say that nothing is wrong? TikTok gives one in each answer: its code is then "ok". A code 0 says it too,
+ * but not beside a message: PHP gives that code to an error that has none.
+ */
+const isFine = (x) =>
+  plain(x)
+    ? isFine(x.code) && (!x.message || isFine(x.message) || String(x.code) !== "0")
+    : /^(0|ok|none|success)$/i.test(x);
+
+const WELL = new RegExp(
+  "^((success|ok)=true|(err(or)?)?(code?|no)=(0+|2\\d\\d|ok|success)|status=(2\\d\\d|ok|success)" +
+    "|(message|msg|err(or)?(msg|message))=.*(?<!not )\\b(ok(ay)?\\b|success).*)$",
+  "is",
+);
+/** Does this fact say that all went well? The codes, the messages and the warnings beside it are then no alert. */
+const isWell = ([path, x]) => typeof x !== "object" && WELL.test(`${norm(lastOf(path))}=${x}`);
+
 /** Does the source say that something went wrong? An empty page that holds an error does not end the list. */
 export function isTroubled(facts) {
-  return Object.entries(facts).some(([path, v]) => {
-    const name = norm(lastOf(path)), top = norm(path.split(".")[0]);
+  const all = Object.entries(facts), well = new Set(all.filter(isWell).map(([path]) => parentOf(path)));
+  return all.some(([path, v]) => {
+    const name = norm(lastOf(path)), [top] = path.split(".");
     if (/^(success|ok)$/.test(name) && v === false) return true;
-    const isError = /^(errors?|fault|exception|warnings?)$/.test(top) ||
-      /^(errors?|errormessage|errorcode)$/.test(name);
-    return isError && Boolean(v);
+    const isError = /^(errors?|fault|exception)$/.test(norm(top)) || /^errors?$/.test(name);
+    const isHint = /^warnings?$/.test(norm(top)) || /^error(message|code)$/.test(name);
+    const whole = { code: facts[`${top}.code`], message: facts[`${top}.message`] };
+    return Boolean(v) && ![v, whole].some(isFine) && (isError || (isHint && !well.has(parentOf(path))));
   });
 }
 
 /** A value that says something: not false, and not empty. */
-const holds = (value) => Boolean(value) && (typeof value !== "object" || Object.keys(value).length > 0);
+export const holds = (value) =>
+  Boolean(value) && (typeof value !== "object" || Object.keys(value).length > 0);
 
 /** The same for a whole answer, by its first names. One of them can hold a list, and the facts have no list. */
+const holdsError = (body) =>
+  body.success === false || body.ok === false ||
+  Object.entries(body).some(([name, x]) => isErrorName(name) && holds(x) && !isFine(x));
+const OWN_ID = /^(_?id|uuid|guid|[gsu]id|sha)$/i;
+/** A thing, such as a job, has an id, and its error is its own. JSON-RPC gives an id too. */
+export const isThing = (body) =>
+  !("jsonrpc" in body) && Object.entries(body).some(([name, x]) => OWN_ID.test(name) && canBeId(x));
+/** The code of an error, in an answer that is no thing. Some sources give a code to a good answer too. */
+function givesCode(body) {
+  const all = Object.entries(body), isCode = (name) => /^err(or)?(code|no)$/.test(norm(name));
+  return !isThing(body) && !all.some(isWell) && all.some(([name, x]) => isCode(name) && holds(x));
+}
 export const saysError = (body) =>
-  plain(body) &&
-  (body.success === false || body.ok === false || /^(error|fail|failed)$/i.test(body.status) ||
-    holds(body.error) || holds(body.errors));
+  plain(body) && (holdsError(body) || /^(error|fail(ed|ure)?)$/i.test(body.status) || givesCode(body));
+
+const TALK = /^(message|msg|detail|warnings?|err(or)?(msg|messages?))$/;
+/** One text or more: a message. An object in "message" is data, as in Crossref. */
+const isText = (x) => Array.isArray(x) ? x.some(isText) : typeof x === "string" && /\S/.test(x);
+
+/** A web page, JSON that is broken, or one short sentence. Each line of a text can be JSON of its own. */
+function isNoData(text) {
+  const start = text.trim();
+  return /^<(!doctype html|html|br)\b/i.test(start) ||
+    /^([\p{L}\d'’"()/%&;?.!:-]+,? ){1,60}[\p{L}\d'’"()/%&;?.!:-]+$/u.test(start) ||
+    (/^(\[\s*){0,9}\{\s*["']/.test(start) && !json(start.split("\n", 1)[0]));
+}
+
+/** Does an object hold a value, at any depth? { "items": [], "total": 0 } holds none. */
+const isFilled = (x) => x !== null && typeof x === "object" ? Object.values(x).some(isFilled) : Boolean(x);
+
+/**
+ * Does a source talk, in place of giving data? A busy one can do so in a good answer: TikTok in "message", and Alpha
+ * Vantage in the only name of its answer. `facts`: what stands around a list with no record. Undefined: no list.
+ */
+export function onlyTalks(body, facts) {
+  if (typeof body === "string") return isNoData(body);
+  if (!plain(body) || isThing(body)) return false;
+  if (facts && isTroubled(facts)) return true;
+  const all = Object.entries(body), isTalk = ([name, x]) => TALK.test(norm(name)) && isText(x);
+  if (all.some(isWell)) return false;
+  if (all.length === 1 && typeof all[0][1] === "string") return isTalk(all[0]) || /\S\s+\S/.test(all[0][1]);
+  const isData = (one) => !isTalk(one) && typeof one[1] === "object" && isFilled(one[1]);
+  return all.some(isTalk) && (facts !== undefined || !all.some(isData));
+}
+
+/**
+ * Does an error stand beside these records, or beside what holds them? GraphQL gives what it could read, and
+ * Elasticsearch what its other parts hold: some records can be missing. `path`: where the records are. They can be
+ * errors themselves, and a number only counts some.
+ */
+export function isPart(body, [name, ...path]) {
+  if (!plain(body)) return false;
+  const beside = Object.entries(body).filter(([key, x]) => key !== name && typeof x !== "number");
+  const isWrong = holdsError(Object.fromEntries(beside)) || body.timed_out === true ||
+    body._shards?.failed > 0;
+  return isWrong || isPart(unpacked(body[name]), path);
+}

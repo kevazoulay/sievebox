@@ -1,13 +1,13 @@
 // Runs inside the box. It has only what it gets here: the code, the records, and a way to ask the doors.
 import { checkParams } from "../guards/params.mjs";
-import { literal, plain, unpacked, whole } from "../lib/json.mjs";
+import { literal, plain, whole } from "../lib/json.mjs";
 import { count } from "../lib/numbers.mjs";
 import { messages, say } from "../lib/pipe.mjs";
-import { hasMore, saysError } from "../records/around.mjs";
+import { hasMore, holds, isReached, saysError, saysNone, total } from "../records/around.mjs";
 import { fieldsOf } from "../records/fields.mjs";
 import { follow } from "../records/link.mjs";
 import { isNumbered } from "../records/paging.mjs";
-import { idsOf, recordsIn } from "../records/records.mjs";
+import { idsOf, leftOut, linksIn, listAt, recordsAt, recordsIn } from "../records/records.mjs";
 
 const input = messages(Deno.stdin.readable);
 const { code, tables: given, doors } = (await input.next()).value;
@@ -21,34 +21,44 @@ let asked = 0;
     waiting.get(answer.id)?.(answer);
     waiting.delete(answer.id);
   }
+  Deno.exit(); // the pipe closed: the server is gone, and nobody waits for this script
 })();
 function ask(question) {
   const id = ++asked;
   return new Promise((done, fail) => {
-    checkParams(question.params);
     // What a script sends is made simple first, as its result is: a Set goes as a list, a promise is an error.
     say({ ask: { id, ...JSON.parse(JSON.stringify(question, sent)) } });
-    waiting.set(id, (answer) => "error" in answer ? fail(new Error(answer.error)) : done(answer.body));
+    waiting.set(id, (answer) => "error" in answer ? fail(new Error(answer.error)) : done(answer));
   });
 }
+const bodyOf = async (question) => (await ask(question)).body;
 
-/** The object that holds a field, and the name of the field there. A name can hold a dot: "@odata.nextLink". */
+/**
+ * The object that holds a field, and the name of the field there. A name can hold a dot: "@odata.nextLink". In a
+ * list of links, the name is the relation of the link, or its place: "links.next.href", "links.1.href".
+ */
 function holderOf(value, path) {
-  const [name, ...rest] = path.split(".");
-  if (!rest.length || Object.hasOwn(value ?? {}, path)) return [value, path];
-  return holderOf(value?.[name], rest.join("."));
+  const [name, ...rest] = path.split("."),
+    links = linksIn(value),
+    holder = links ? { ...value, ...links } : value;
+  if (!rest.length || Object.hasOwn(holder ?? {}, path)) return [holder, path];
+  return holderOf(holder?.[name], rest.join("."));
 }
 
-const listAt = (body, path) => unpacked(path.reduce((x, key) => unpacked(x)?.[key], body));
+/** The mark that a page gives for the next one. Null: it gives none, and no page comes after it. */
+function markOf({ next }, body) {
+  const [holder, name] = next ? holderOf(body, next) : [], mark = holder?.[name] ?? null;
+  if (mark === null || mark === "" || mark === false) return null;
+  // Some sources give a mark on their last page too, and say beside it that no page comes after: has_more.
+  const { more, sure } = hasMore(holder);
+  return sure && !more ? null : mark;
+}
 
 /** The path and the parameters of the next page, or null when this page is the last one. */
-function turn(door, { path, params }, body, list, mark) {
+function turn(door, { path, params }, list, mark) {
   const { next, send, link, offset, page, first } = door.pages;
   if (next) {
-    if (mark === null || mark === "" || mark === false) return null;
-    // Some sources give a mark on their last page too, and say beside it that no page comes after: has_more.
-    const { more, sure } = hasMore(holderOf(body, next)[0]);
-    if (sure && !more) return null;
+    if (mark === null) return null;
     if (!link) return { path, params: { ...params, [send]: mark } };
     // A link can leave out what the script asked: "?page=2" in Laravel. A number holds none of it, a cursor can.
     const to = follow(door, mark, path);
@@ -63,22 +73,54 @@ function turn(door, { path, params }, body, list, mark) {
 
 /**
  * Says if a page comes twice. The pages then do not turn the way the door says, and to go on would add the
- * same records again and again. A page is known by the ids of its records, and by its mark of the next page:
- * none of the two comes twice in a list. When the ids do not tell the records apart, the page is compared whole
- * with the page before it.
+ * same records again and again. A page is known by the ids of its records. When they do not tell the records apart,
+ * it is known by its mark of the next page, and it is compared whole with the page before it. A scroll gives one mark
+ * for all its pages: beside new ids, a mark that comes again says nothing.
  */
 function pageCheck() {
   const pages = new Set(), marks = new Set();
   let before = null;
   return (list, mark) => {
-    const ids = idsOf(list), page = ids ?? JSON.stringify(list), known = JSON.stringify(mark);
-    const isSame = list.length > 0 && (page === before || (ids !== null && pages.has(ids)));
-    const isTwice = isSame || (mark !== null && marks.has(known));
-    pages.add(ids);
+    const ids = idsOf(list), page = JSON.stringify(ids ?? list), known = JSON.stringify(mark);
+    const isSame = list.length > 0 && (page === before || pages.has(page));
+    const isNew = ids !== null && list.length > 0;
+    const isTwice = isSame || (mark !== null && !isNew && marks.has(known));
+    if (ids) pages.add(page);
     marks.add(known);
     before = page;
     return isTwice;
   };
+}
+
+/**
+ * Does this page say that the list ends with it? `more` and `total` come from the headers. `sizes`: the number of
+ * records of each page so far. A total of one page can count this page only: then nothing else may speak of a next one.
+ */
+function saysEnd({ body, more: isNext, total: inHeader }, place, sizes) {
+  const { rows, rest } = recordsAt(body, place) ?? { rows: [], rest: {} },
+    { more, sure, isEnd } = hasMore(rest),
+    { count: inBody, maybe } = total(rest, rows);
+  const read = sizes.reduce((all, n) => all + n, 0), said = inBody ?? inHeader;
+  if (said > read || maybe > read) return false; // it counts more records than it gives, as a search of GitHub does
+  if (sure || isEnd) return isEnd;
+  // A header with no next page is a proof after a short page only. GitHub gives 40,000 stars at most: the last page
+  // that it gives is full, and names no next one.
+  const isShort = sizes.at(-1) < sizes[0];
+  return (!more && isNext === false && isShort) ||
+    isReached(said, read, more || isNext ? sizes : [...sizes, 0]);
+}
+
+/**
+ * Is a page with no list an empty one? `names`: the names that the pages before it held. They had their list, so this
+ * one is a page when it holds no other name. The first page must say it: it holds nothing, it counts 0 records, or
+ * it gives null for the list and says "the end". If not, the door can name a wrong place.
+ */
+function isEmptyPage(body, place, names) {
+  const page = leftOut(body, place), isNull = listAt(body, place) === null;
+  if (page && names.size) return Object.keys(body ?? {}).every((name) => names.has(name));
+  if (!page || recordsIn(body)?.rows.length) return false;
+  return !Object.values(body ?? {}).some(holds) || saysNone(page.rest) ||
+    (isNull && hasMore(page.rest).isEnd);
 }
 
 // A list with no end would fill the memory of the box.
@@ -88,7 +130,7 @@ const MOST_PAGES = 500, MOST_RECORDS = 100_000;
  * Every record of a list, page after page, the way the door says that its pages turn.
  * `max`: the script wants the first records only.
  */
-async function all(door, path, params, { max } = {}) {
+async function all(door, { path, params }, { max } = {}) {
   const pages = door.pages, out = [], comesTwice = pageCheck(), most = max ?? MOST_RECORDS;
   if (!pages) {
     throw new Error(
@@ -104,28 +146,31 @@ async function all(door, path, params, { max } = {}) {
   let listPath = pages.list ? pages.list.split(".") : undefined;
   // The desk counts each list by itself, and the link of a next page holds parameters of its own: so all()
   // names its list, with the path and the parameters of the script.
-  const asked = { path, params };
-  let place = { path, params: params ?? {} }, page = 0;
+  const asked = { path, params }, sizes = [], names = new Set();
+  let place = { path, params: params ?? {} }, page = 0, isPastEnd = false;
   for (; place && page < MOST_PAGES && out.length < most; page++) {
-    const body = await ask({ door: door.name, method: "GET", ...place, list: asked });
-    listPath ??= recordsIn(body)?.path;
-    const found = listPath && listAt(body, listPath);
-    const list = page > 0 && found === null ? [] : found; // some sources end with null and not with []
+    const answer = await ask({ door: door.name, method: "GET", ...place, list: asked, isPastEnd });
+    if (!("body" in answer)) return out; // the list had ended, and the source refused one page more
+    const { body } = answer;
+    listPath ??= recordsIn(body, place.path)?.path;
+    const list = listPath && (isEmptyPage(body, listPath, names) ? [] : listAt(body, listPath));
+    if (!list?.length && saysError(body)) {
+      throw new Error(
+        `The source ${door.name} gave an error and no record at ${place.path}, after ${count(out.length)} ` +
+          "records: this is not the end of the list.",
+      );
+    }
     if (!Array.isArray(list)) {
       const where = pages.list
         ? ` at "${pages.list}"`
         : ': if this list can be empty, say where it is with "list" in "pages" of the door';
       throw new Error(`No list in the answer of ${door.name} ${place.path}${where}.`);
     }
-    if (!list.length && saysError(body)) {
-      throw new Error(
-        `The source ${door.name} gave an error and no record at ${place.path}, after ${count(out.length)} ` +
-          "records: this is not the end of the list.",
-      );
-    }
-    const [holder, name] = pages.next ? holderOf(body, pages.next) : [], mark = holder?.[name] ?? null;
+    for (const name of plain(body) ? Object.keys(body) : []) names.add(name);
+    const mark = markOf(pages, body);
     if (comesTwice(list, mark)) {
-      if (!list.length) return out; // some sources end with an empty page that leads to itself
+      // some sources end with an empty page that leads to itself, or give their last page again
+      if (!list.length || isPastEnd) return out;
       throw new Error(
         `The source ${door.name} gave the same page twice at ${place.path}: ` +
           'its pages do not turn the way the door says. Correct "pages" in the door. If this is a report, where ' +
@@ -134,7 +179,9 @@ async function all(door, path, params, { max } = {}) {
     }
     for (const record of list) out.push(record); // out.push(...list) fails over about 125,000 records
     if (max != null && out.length >= max) break; // the script has its records: the next page is not needed
-    place = turn(door, place, body, list, mark);
+    place = turn(door, place, list, mark);
+    sizes.push(list.length);
+    isPastEnd = saysEnd(answer, listPath, sizes);
   }
   // A part of a list looks like the whole list. Only a script that gave `max`, and got it, asked for a part.
   if (place && (max == null || out.length < max)) {
@@ -147,18 +194,37 @@ async function all(door, path, params, { max } = {}) {
   return max == null ? out : out.slice(0, max);
 }
 
+/**
+ * What a script asks: { path, params }. It can also write the parameters in the path, "/deals?status=open", or give
+ * the whole link of the next page. The guard of the door then reads the path and each parameter, as always.
+ */
+function placeIn(door, path, params) {
+  checkParams(params);
+  const isLink = /^https?:\/\//i.test(path);
+  if (!isLink && !/^\/[^?]*\?/.test(path)) return { path, params };
+  const to = follow(door, isLink ? path : door.url + path);
+  return { path: to.path, params: { ...params, ...to.params } };
+}
+
 /** What a script finds under sources.NAME. */
 function sourceOf(door) {
   const { name, notes } = door;
   if (door.kind === "database") {
-    return { notes, query: (query, options) => ask({ door: name, query, ...options }) };
+    return { notes, query: (query, options) => bodyOf({ door: name, query, ...options }) };
   }
   return {
     notes,
-    get: (path, params, options) => ask({ door: name, method: "GET", path, params, ...options }),
-    post: (path, body, params, options) =>
-      ask({ door: name, method: "POST", path, body: body ?? {}, params, ...options }),
-    all: (path, params, options) => all(door, path, params, options),
+    get: async (path, params, options) =>
+      await bodyOf({ door: name, method: "GET", ...placeIn(door, path, params), ...options }),
+    post: async (path, body, params, options) =>
+      await bodyOf({
+        door: name,
+        method: "POST",
+        body: body ?? {},
+        ...placeIn(door, path, params),
+        ...options,
+      }),
+    all: async (path, params, options) => await all(door, placeIn(door, path, params), options),
   };
 }
 

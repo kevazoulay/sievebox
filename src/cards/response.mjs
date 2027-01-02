@@ -34,10 +34,14 @@ function parse(text) {
 }
 
 function parseLines(text) {
-  const lines = text.split("\n").filter((line) => line.trim());
+  const lines = text.split("\n").filter((line) => line.trim()), values = [];
   if (lines.length < 2 || !/^\s*[[{]/.test(lines[0])) return null;
-  const values = lines.map(json);
-  return values.every(Boolean) ? { value: values.map(([value]) => value), around: "" } : null;
+  for (const line of lines) {
+    const found = json(line);
+    if (!found) return null; // at the first one: a text can have 100,000 lines
+    values.push(found[0]);
+  }
+  return { value: values, around: "" };
 }
 
 /** A sentence can hold a bracket too, "Deals [page 1]: [...]": so a few brackets get a try. */

@@ -35,7 +35,8 @@ const PG_READS = [
 ].join("|");
 
 // Functions that read or write a file of the machine, load code, change something, or reach another server. A user
-// that can only read does not stop these in every database. The list is not complete.
+// that can only read does not stop these in every database. The list is not complete. No name has more than 60 letters
+// before its main word, and without this limit a very long word takes a second.
 const REACHES_OUT = new RegExp(
   String.raw`\b${
     oneOf(
@@ -44,7 +45,7 @@ const REACHES_OUT = new RegExp(
       // mysql
       "load_file sys_exec sys_eval",
       // psql: functions that run the query in their text, that change something, or that touch a file
-      String.raw`\w+_to_xml\w* ts_stat ts_rewrite setval nextval set_config dblink\w*`,
+      String.raw`\w{1,60}_to_xml\w* ts_stat ts_rewrite setval nextval set_config dblink\w*`,
       String.raw`lo_\w+ lowrite loread binary_upgrade_\w+`,
       // these change an index, also in a transaction that only reads
       String.raw`brin_\w+ gin_clean_pending_list`,
@@ -52,7 +53,7 @@ const REACHES_OUT = new RegExp(
       // pg_switch_wal, pg_stat_reset, pg_create_physical_replication_slot... So only these helpers pass.
       String.raw`pg_(?!(${PG_READS})\b)\w+`,
       // clickhouse
-      String.raw`file url remote remotesecure s3 gcs oss cosn \w*cluster\w* executable hdfs`,
+      String.raw`file url remote remotesecure s3 gcs oss cosn \w{0,60}cluster\w* executable hdfs`,
       "mysql postgresql sqlite mongodb redis odbc jdbc azureblobstorage",
       String.raw`iceberg\w* deltalake\w* hudi\w* paimon\w* hive`,
       "arrowflight bigquery elasticsearch filesystem mssql oracle ytsaurus",
@@ -69,7 +70,7 @@ const REACHES_OUT = new RegExp(
 const SECOND_STATEMENT = /;\s*\S/;
 // The command line of a database has commands of its own: .shell and !system run a program, :source reads
 // a file.
-const OWN_COMMAND = /(^|[\n\r])\s*[.!:]/;
+const OWN_COMMAND = /(^|[\n\r])[^\S\n\r]*[.!:]/;
 // A backslash, a text in $$, a name written with U&: with these, a text does not end where it seems to end.
 const HIDES = [
   [/\\/, "a backslash"],
@@ -78,7 +79,7 @@ const HIDES = [
 ];
 // A number that touches a word: "1.0into" is a number, then the word "into". The whole number is read first,
 // with its "e" part or as hex: 1e5into is the number 1e5, then the word "into".
-const DECIMAL = String.raw`(?:\d+\.?\d*|\.\d+)`;
+const DECIMAL = String.raw`(?:\d+(?:\.\d*)?|\.\d+)`;
 const GLUED_NUMBER = new RegExp(
   String.raw`(?<![\w$.])(?:0x[0-9a-f]+(?=[g-z_])` +
     String.raw`|${DECIMAL}(?:e[+-]?\d+(?=[a-z_])|(?!e[+-]?\d|x[0-9a-f])(?=[a-z_])))`,

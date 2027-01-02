@@ -33,6 +33,8 @@ A table that mixes two searches gives a wrong sum, and nothing says so. The name
 - that one has the name of a page argument (`cursor`, `after`, `page`, `offset`), and it holds the mark that the source gave for its next page (a cursor, a link, the id of its last record), or a number that goes on with the pages (page 3 after page 2, offset 200 after offset 100), and
 - for a mark, the first call of the table did not have that argument. The first page of a search has no cursor. If the first call has `page: "home"`, then `page` is a filter of that tool.
 
+With a page number, the size of the page must stay the same: page 2 of 100 records does not come after page 1 of 50. Beside the link of a next page, an argument can be missing, but not say another thing. A link with a page number must name each filter of the first call: in Laravel, `?page=2` can leave them out, and it then leads to other records.
+
 Without a proof, the call gets its own table.
 
 ## The note after each result
@@ -41,9 +43,12 @@ Without a proof, the call gets its own table.
 |---|---|
 | The source has more pages, or its total is bigger than the table | "NOT COMPLETE" |
 | The source gives a `total` that can be a count or an amount | "if it counts records, the list is NOT COMPLETE" |
+| The last page is full, and the source says nothing of a next one | "there may be more records" |
+| The source gives an error beside its records | "some of them can be missing" |
 | One page of ten failed, and the sum looks right | "A PAGE IS MISSING" (with page numbers and offsets) |
 | The table starts at page 3 | "THE FIRST PAGE IS NOT IN THIS TABLE: it starts at page 3" |
 | The same records came in two calls | "200 OF THEM COME IN TWO CALLS" |
+| Two calls hold records with no id that look the same, or one id with other values | "7 OF THEM CAN COME TWICE" |
 | The same search ran again later, or a page changed at the source | The old pages leave the table, and the card says so |
 | The table is old | "saved 3 hours ago" |
 

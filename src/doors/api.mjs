@@ -4,7 +4,8 @@ import { pairsOf } from "../guards/params.mjs";
 import { env, ENVIRONMENT, KEEP_OUT } from "../lib/env.mjs";
 import { json } from "../lib/json.mjs";
 import { sleep } from "../lib/time.mjs";
-import { MOST_TEXT, quoted, textOf, tooBig } from "./limits.mjs";
+import { linkIn } from "../records/link.mjs";
+import { MOST, MOST_TEXT, quoted, tooBig } from "./limits.mjs";
 
 /** Why the door cannot use this key, or null. */
 function wrongKey(door, secret) {
@@ -30,12 +31,11 @@ function requestOf(door, secret, { method = "GET", path, params, body }) {
   if (door.key?.in === "basic") headers.authorization = `Basic ${btoa(secret)}`;
   if (door.key?.in === "query") at.searchParams.set(door.key.name, secret);
   if (body !== undefined) headers["content-type"] = "application/json";
-  // A redirect is an error: the key must not follow a link to another host. The permissions stop it too.
   return [at, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-    redirect: "error",
+    redirect: "manual", // the key must not follow a link to another host. The permissions stop it too
   }];
 }
 
@@ -54,25 +54,76 @@ async function fetchSlowly(at, options) {
   }
 }
 
-const failed = (answer, said) => ({ error: `The source answered ${answer.status}. ${quoted(said)}` });
-
 /**
- * A source can name its next page in a header, as GitHub does: Link: <address>; rel="next". An address can
- * hold any text, so it goes away first. A relation can hold several words: only the word "next" counts. Sentry
- * names a next page on its last page too, and it says there that this page is empty: results="false".
+ * The text of an answer, or null when it is over the limit. UTF-8 comes first, whatever the source says: some name an old
+ * charset by mistake. When most of its letters are no UTF-8, the text is in the charset that the source names, or in the
+ * old one of Windows. When only a few are wrong, as in a field that the source cut, it stays UTF-8.
  */
-function saysNext(answer) {
-  const links = (answer.headers.get("link") ?? "").replace(/<[^>]*>/g, "").split(",");
-  return links.some((link) => {
-    const words = /;\s*rel\s*=\s*("[^"]*"|[^\s;]+)/i.exec(link)?.[1] ?? "";
-    return words.replace(/["']/g, "").toLowerCase().split(/\s+/).includes("next") &&
-      !/results="false"/i.test(link);
-  });
+async function textOf({ body, headers }) {
+  const parts = [];
+  let size = 0;
+  for await (const part of body ?? []) {
+    parts.push(part);
+    size += part.length;
+    if (size > MOST) return null;
+  }
+  const read = (charset, fatal = false) => {
+    const decoder = new TextDecoder(charset, { fatal });
+    return parts.map((part) => decoder.decode(part, { stream: true })).join("") + decoder.decode();
+  };
+  try {
+    return read("utf-8", true);
+  } catch { /* some bytes are no UTF-8 */ }
+  const text = read("utf-8"), letters = text.replace(/\p{ASCII}+/gu, "");
+  if (letters.replaceAll("\ufffd", "").length * 2 >= letters.length) return text;
+  const named = /charset\s*=\s*["']?([^\s"';]+)/i.exec(headers.get("content-type") ?? "")?.[1] ?? "";
+  try {
+    return read(/^utf-?8$/i.test(named) ? "windows-1252" : named);
+  } catch {
+    return read("windows-1252"); // no charset has this name
+  }
+}
+
+const failed = ({ status }, said) => ({ status, error: `The source answered ${status}. ${quoted(said)}` });
+
+/** What a source that sends the question to another address says. That address can hold the key: a part shows. */
+function moved(door, { path }, { status, headers }, forms) {
+  const link = headers.get("location") ?? "", from = door.url + path;
+  const where = linkIn(door, link, path)?.path ??
+    (URL.canParse(link, from) ? new URL(link, from).origin : "");
+  return `The source answered ${status}: this address moved, and a door does not follow. Ask the new path, ` +
+    `or correct the "url" of the door. ${quoted(clean(where, forms))}`;
 }
 
 /**
- * A question to an API. The answer comes back as JSON, with no key in it. `more`: a header says that a next
- * page exists. Only this sign leaves the door: the address in the header can hold the key.
+ * Does a header name a next page? GitHub does it so: Link: <address>; rel="next". An address can hold any text, so
+ * it goes away first. A relation can hold several words. Sentry names a next page on its last page too, and it says
+ * there that this page is empty: results="false". Undefined: the header says nothing of the pages.
+ */
+function namesNext(header) {
+  const links = (header ?? "").replace(/<[^>]*>/g, "").split(",").map((link) => {
+    const words = /;\s*rel\s*=\s*("[^"]*"|[^\s;]+)/i.exec(link)?.[1] ?? "";
+    return { link, names: words.replace(/["']/g, "").toLowerCase().split(/\s+/) };
+  });
+  const next = links.find(({ names }) => names.includes("next"));
+  if (next) return !/results="false"/i.test(next.link);
+  return links.some(({ names }) => names.some((name) => /^(first|prev(ious)?|last)$/.test(name)))
+    ? false
+    : undefined;
+}
+
+const TOTAL = /^(x-)?((wp|pagination|paging|result|list)-)?total(-(count|results|records|items|elements))?$/;
+/** The number of the records, when a header says it: X-Total-Count: 250, or Content-Range: 0-99/250. */
+function totalIn(headers) {
+  const named = [...headers].find(([name, text]) => TOTAL.test(name) && /^\d+$/.test(text))?.[1];
+  const text = named ?? /^(?!bytes)[^/]*\/(\d+)$/.exec(headers.get("content-range") ?? "")?.[1];
+  return text && Number(text);
+}
+
+/**
+ * A question to an API. The answer comes back as JSON, with no key in it. Some sources give only their records, and
+ * say in the headers if a next page exists (`more`), and how many records there are (`total`). Nothing else of the
+ * headers leaves the door: an address there can hold the key.
  */
 export async function askApi(door, question) {
   const secret = door.key ? env(door.key.env).trim() : null;
@@ -86,7 +137,11 @@ export async function askApi(door, question) {
   } catch (error) {
     return { error: clean(`The door "${door.name}" got no answer: ${error?.message}`, forms) };
   }
-  const text = await textOf(answer.body);
+  if (answer.status >= 300 && answer.status < 400) {
+    await answer.body?.cancel();
+    return { error: moved(door, question, answer, forms) };
+  }
+  const text = await textOf(answer);
   if (text === null) return tooBig(door, "a smaller page, or fewer fields");
   // The key goes before each cut: a cut in the middle of the key would leave a part of it.
   const read = json(text);
@@ -99,5 +154,5 @@ export async function askApi(door, question) {
   }
   const body = cleanAll(read[0], forms);
   if (!answer.ok) return failed(answer, clean(JSON.stringify(body), forms));
-  return saysNext(answer) ? { body, more: true } : { body };
+  return { body, more: namesNext(answer.headers.get("link")), total: totalIn(answer.headers) };
 }

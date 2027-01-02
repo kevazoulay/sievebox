@@ -9,6 +9,7 @@ import { ENVIRONMENT, KEEP_OUT } from "../lib/env.mjs";
 import { plain } from "../lib/json.mjs";
 import { count } from "../lib/numbers.mjs";
 import { start } from "../lib/pipe.mjs";
+import { isScroll } from "../records/args.mjs";
 import { list, noDoor } from "./files.mjs";
 import { MOST_TIME } from "./limits.mjs";
 import { recall, remember } from "./memory.mjs";
@@ -127,6 +128,9 @@ function publicOf(door) {
 
 // ---------------------------------------------------------------- one run
 
+/** Does the source refuse this question? Not when the key is wrong, when it is busy, or when it fails. */
+const isRefusal = ({ status }) => status >= 400 && status < 500 && ![401, 403, 429].includes(status);
+
 const MOST_QUESTIONS = 1000;
 
 /** The desk of one run: its doors, and what was read from each one (`tallies`). */
@@ -139,7 +143,10 @@ export function newDesk() {
     if (!door) return { error: noDoor(request?.door, [...doors.keys()]) };
     if (!tallies.has(door.name)) tallies.set(door.name, newTally());
     const tally = tallies.get(door.name), answer = await answerOf(door, request, tally);
-    if ("error" in answer) tally.failed++; // a script can catch it, and go on with less
+    if (!("error" in answer)) return answer;
+    // all() asks for one page too many, and some sources refuse a page after the last one
+    if (request.isPastEnd && isRefusal(answer)) return {};
+    tally.failed++; // a script can catch it, and go on with less
     return answer;
   }
 
@@ -163,10 +170,12 @@ export function newDesk() {
       if (!running.has(door.name)) running.set(door.name, startDoor(door));
       answer = await running.get(door.name).ask(question);
       if (!("body" in answer)) return answer;
-      remember(key, answer);
+      if (![question, answer.body].some(isScroll)) remember(key, answer);
     }
     // all() names its list: the link of a next page holds parameters of its own.
-    addTo(tally, door, plain(request.list) ? request.list : question, key, answer, kept?.at);
+    const named = plain(request.list) ? { ...request.list, isAll: true } : question;
+    // in a scroll, the same question gets the next page
+    addTo(tally, door, named, isScroll(question) ? `${key}${tally.answers}` : key, answer, kept?.at);
     return answer;
   }
 

@@ -36,6 +36,32 @@ const CODES = Array.from(
 ); // a CRM names a custom field with a code of 40 characters
 const json = (body, status = 200, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+
+const old = (text) => [...text].map((letter) => letter.charCodeAt(0)),
+  utf8 = (text) => [...new TextEncoder().encode(text)];
+/** One byte after the other: a letter of two bytes then comes in two parts. */
+async function* slowly(bytes) {
+  for (const byte of bytes) {
+    yield Uint8Array.of(byte);
+    await new Promise((done) => setTimeout(done, 2));
+  }
+}
+/** The bytes of an answer, what the source says of them, and the text. Some say nothing, or a wrong charset. */
+const LETTERS = [
+  [old("Crémieu"), "text/csv; charset=ISO-8859-1", "Crémieu"],
+  [old("Crémieu"), "text/csv", "Crémieu"],
+  [old("Crémieu"), "application/json; charset=utf-8", "Crémieu"],
+  [[0x35, 0x20, 0x80], 'text/csv; charset="windows-1252"', "5 €"],
+  [[0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2], "text/plain;charset=windows-1251", "Привет"],
+  [utf8("Crémieu"), "text/html; charset=iso-8859-1", "Crémieu"],
+  [utf8("Crémieu"), "application/json; charset=nothing", "Crémieu"],
+  [utf8("Crémieu 北京 👍"), "text/csv", "Crémieu 北京 👍"],
+  [utf8("Cr\ufffdmieu"), "text/csv", "Cr\ufffdmieu"],
+  [old("Crémieu"), "text/csv; charset=nothing", "Crémieu"],
+  [[...utf8("Crémieu "), 0xff], "text/csv", "Crémieu \ufffd"],
+  [[...utf8("Crémieu, Besançon, Cr"), 0xc3], "text/csv;charset=ISO-8859-1", "Crémieu, Besançon, Cr\ufffd"],
+  [[0xa5, 0x78, 0xa5, 0x5f, 0xff], "text/csv; charset=big5", "台北\ufffd"],
+];
 /** Decimals that JavaScript holds, and decimals that it does not: two of these would become one number. */
 const NUMBERS = [
   ...["0.30000000000000004", "0.10000000000000001", "1.50", "1e5", "-0.0", "1E-7", "123456789012345.6"],
@@ -58,6 +84,7 @@ const TROUBLES = {
   flip: { data: [], status: "failed", additional_data: END },
   // only a fact under a name that every page has
   nested: { data: [], status: "ok", additional_data: { ...END, error: "busy" } },
+  told: { data: [], status: "ok", additional_data: { ...END, error_message: "busy" } },
   // only a name that no page had
   detail: { data: [], status: "ok", additional_data: END, detail: "Request was throttled." },
   timed: { data: [], status: "ok", additional_data: END, timed_out: true },
@@ -122,6 +149,10 @@ const api = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async 
     return json({ results: q.has("page") ? [] : Array.from({ length: 130_000 }, (_, id) => ({ id })) });
   }
   if (at.pathname === "/v2/text") return new Response("x".repeat(Number(q.get("size"))));
+  if (at.pathname === "/v2/letters") {
+    const [bytes, type] = LETTERS[q.get("i")];
+    return new Response(ReadableStream.from(slowly(bytes)), { headers: { "content-type": type } });
+  }
   if (at.pathname === "/v2/paged") {
     return json({
       results: list.slice((Number(q.get("page") ?? 1) - 1) * 100, Number(q.get("page") ?? 1) * 100),
@@ -169,6 +200,14 @@ const api = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async 
       status: 302,
       headers: { location: `http://127.0.0.1:${thief.addr.port}/steal` },
     });
+  }
+  if (at.pathname === "/v2/slash") {
+    return new Response(null, { status: 301, headers: { location: `/v2/slash/?a=1&key=${KEY}` } });
+  }
+  if (at.pathname === "/v2/nowhere") return new Response(null, { status: 302 });
+  // the key stands where the text is cut, at 300 characters
+  if (at.pathname === "/v2/far") {
+    return new Response(null, { status: 302, headers: { location: `/v2/${"a".repeat(286)}/${KEY}/deals` } });
   }
   if (at.pathname === "/v2/busy") {
     return ++hits.busy < 3
@@ -576,6 +615,18 @@ test("a redirect does not carry the key to another host", async () => {
   const answer = await run('result = await sources.crm.get("/v2/away")');
   ok(answer.startsWith("Error") && !answer.includes(KEY), answer);
   same(hits.stolen, 0);
+  has(answer, "The source answered 302: this address moved", `"http://127.0.0.1:${thief.addr.port}"`);
+  // the same address with a "/" at its end, as many sources want it
+  const slash = await run('result = await sources.crm.get("/v2/slash", { a: 1 })');
+  has(slash, "Ask the new path", '"/v2/slash/"');
+  lacks(slash, KEY);
+  const far = await run('result = await sources.crm.get("/v2/far")');
+  has(far, "aaa/[key]");
+  lacks(far, KEY.slice(0, 6));
+  has(
+    await run('result = await sources.crm.get("/v2/nowhere")'),
+    "The source answered 302: this address moved",
+  );
   await server.close();
 });
 
@@ -761,20 +812,14 @@ test("the other ways to turn a page: an offset, a page number, a link", async ()
   same(value(await run('result = (await sources.by_link.all("/v2/short-link")).length')), 1000);
   has(
     await run('result = await sources.by_link.all("/v2/twice")'),
-    'Error: The next page of by_link gives the parameter "tag" twice',
+    'Error: This link of by_link gives the parameter "tag" twice',
   );
   // with max, all() does not look at a next page that it does not need
   same(value(await run('result = (await sources.by_link.all("/v2/twice", {}, { max: 10 })).length')), 10);
-  const elsewhere = "is at another address";
-  has(
-    await run('result = await sources.by_link.all("/v2/trap")'),
-    "Error: The next page of by_link",
-    elsewhere,
-  );
+  has(await run('result = await sources.by_link.all("/v2/trap")'), "This link leads out of the door by_link");
   has(
     await run('result = await sources.by_folder.all("/v2/list")'),
-    "Error: The next page of by_folder",
-    elsewhere,
+    "This link leads out of the door by_folder",
   );
   ok(
     (await run('result = await sources.no_pages.all("/v2/deals")')).includes(
@@ -788,6 +833,45 @@ test("the other ways to turn a page: an offset, a page number, a link", async ()
       "gave the same page twice",
     ),
     "a door with the wrong way to turn its pages added the same page again and again",
+  );
+  await server.close();
+});
+
+test("a script can write the parameters in the path, or give the whole link of the next page", async () => {
+  const { server, run } = await start([
+    door("by_link", { list: "values", next: "next", link: true }),
+    door("by_folder", { list: "results", page: "page" }, { url: `${URL_OF_API}/v2`, read: ["GET /**"] }),
+  ]);
+  const loop = await run(`let link = "/v2/linked", n = 0;
+    while (link) {
+      const page = await sources.by_link.get(link);
+      n += page.values.length;
+      link = page.next;
+    }
+    result = n;`);
+  same(value(loop), 1000);
+  lacks(loop, "NOT COMPLETE");
+  const idOf = async (ask) => value(await run(`result = (await sources.${ask}).results[0].id`));
+  same(await idOf('by_folder.get("/paged?page=3")'), await idOf('by_folder.get("/paged", { page: 3 })'));
+  // one that stands in the path wins: a script can send its first parameters with each link
+  same(
+    await idOf('by_folder.get("/paged?page=3", { page: 1 })'),
+    await idOf('by_folder.get("/paged?page=3")'),
+  );
+  same(value(await run('result = (await sources.by_folder.all("/paged?page=3")).length')), 800);
+  // the guard reads what stands there, as always
+  has(await run('result = await sources.by_folder.get("/paged?_method=delete")'), "only reads");
+  has(await run('result = await sources.by_folder.get("/../v3/paged?page=3")'), "leads out of the door");
+  has(
+    await run(
+      'const { next } = await sources.by_link.get("/v2/trap"); result = await sources.by_link.get(next)',
+    ),
+    "leads out of the door by_link",
+  );
+  // JavaScript would drop this object in silence
+  has(
+    await run('result = await sources.by_folder.get("/paged?page=3", new URLSearchParams("a=1"))'),
+    "params is",
   );
   await server.close();
 });
@@ -838,7 +922,7 @@ test("a door that does not say where its list is: each page has it where the fir
   }
   // a page with no such place is not an empty page
   has(
-    await all({ of: 200, end: '{"error":"an invented failure"}' }),
+    await all({ of: 200, end: '{"message":"an invented failure"}' }),
     "Error: No list in the answer of no_list",
   );
   // a first page with no record shows no list: the error says what the door needs
@@ -872,6 +956,15 @@ test("an answer that is a text and not JSON comes whole, or it is an error", asy
   await server.close();
 });
 
+test("a source with an old charset: each letter comes as it is", async () => {
+  const { server, run } = await start();
+  for (const [i, [, , text]] of LETTERS.entries()) {
+    const answer = await run(`result = { text: await sources.crm.get("/v2/letters", { i: ${i} }) }`);
+    same([i, value(answer).text], [i, text]);
+  }
+  await server.close();
+});
+
 test("one script reads an API and a SQLite file, and joins them", async () => {
   const file = `${Deno.realPathSync(fresh())}/shop.db`, companies = [...new Set(list.map((d) => d.company))];
   const made = new DatabaseSync(file);
@@ -894,7 +987,7 @@ test("one script reads an API and a SQLite file, and joins them", async () => {
     lacks(answer, "Error: Error");
   }
   const answer = await run(
-    'result = await sources.shop.query("select plan, count(*) n from plans group by plan order by plan")',
+    'result = await sources.shop.query("select plan, count(*) n from plans group by plan order by plan limit 2")',
   );
   same(value(answer).map((row) => row.plan), ["pro", "team"]);
   has(answer, "(read shop: 2 records in 1 answer)");
@@ -1269,6 +1362,7 @@ test("a filter that is not an object of names and values is an error, and not a 
     '"status=won"',
     'new Map([["status", "won"]])',
     '["status", "won"]',
+    '{ params: { status: "won" } }', // the form of other libraries
   ];
   for (const params of wrong) {
     for (
