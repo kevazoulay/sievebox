@@ -428,6 +428,13 @@ test("the signs of 'more' that sources use", () =>
       ["the_size_of_a_page", { paging: { start: 0, count: 200 } }, false],
       ["a_total_beside_that_size", { paging: { count: 200, total: 100 } }, false],
       ["total_of_this_page", { total: 100, has_more: true }, true],
+      ["more_as_a_text", { has_more: "true" }, true],
+      ["end_as_a_text", { has_more: "false", next_cursor: "c2" }, false],
+      ["more_as_a_number", { has_next: 1 }, true],
+      ["cut_as_a_number", { rows_truncated: 2000 }, true],
+      ["records_that_are_left", { count: 100, remaining: 150 }, true],
+      ["no_record_that_is_left", { count: 100, remaining: 0 }, false],
+      ["questions_that_are_left", { rate: { count: 1, limit: 500, remaining: 499 } }, false],
     ];
     for (const [name, around, expected] of cases) {
       const card = await send({}, bare(0, 100, around), `mcp__signs__${name}`);
@@ -479,6 +486,16 @@ test("a total: one line on the card, and NOT COMPLETE in the note of a script", 
     const answer = await look(first);
     isWhole(answer, 200);
     has(answer, "200 records from 2 calls");
+    // but not when it is a minimum: Elasticsearch stops to count at 10,000, and Solr can do the same
+    const least = [{ hits: { total: { value: 200, relation: "gte" } } }, {
+      numFound: 200,
+      numFoundExact: false,
+    }];
+    for (const [i, around] of least.entries()) {
+      const name = `mcp__signs__least_${i}`, card = await send({ limit: 100 }, bare(0, 100, around), name);
+      await send({ limit: 100, offset: 100 }, bare(100, 200, around), name);
+      has(await look(card), "200 records from 2 calls, the last call returned a full page");
+    }
   }));
 
 test("an error beside the records: some of them can be missing, and the card and the note say it", () =>
@@ -490,6 +507,11 @@ test("an error beside the records: some of them can be missing, and the card and
       ["not_ok", { ok: false }, true],
       ["shards", { _shards: { total: 5, failed: 2 } }, true],
       ["timed_out", { timed_out: true }, true],
+      ["a_part_of_the_work", { is_partial: true }, true],
+      ["a_time_that_ended", { meta: { status: "timeout" } }, true],
+      ["a_part_of_solr", { responseHeader: { status: 0, partialResults: true } }, true],
+      ["a_remark_of_overpass", { remark: 'runtime error: Query timed out in "query" at line 1' }, true],
+      ["another_remark", { remark: "Runtime errors of the week" }, false],
       ["nothing_wrong", { errors: [], error: null, success: true, ok: true, timed_out: false }, false],
       ["an_error_that_is_fine", { error: { code: "ok", message: "", log_id: "a1" } }, false],
       ["the_same_with_a_message", { error: { code: "ok", message: "Done" } }, false],
@@ -500,6 +522,7 @@ test("an error beside the records: some of them can be missing, and the card and
       ["an_id_of_the_request", { id: "req-81", errors: [{ message: "One part took too long" }] }, true],
       ["whole_shards", { _shards: { total: 5, failed: 0 } }, false],
       ["a_job_that_failed", { status: "failed" }, false],
+      ["a_build_whose_time_ended", { id: "b1", status: "TIMEOUT" }, false],
     ];
     for (const [name, around, isPart] of cases) {
       const card = await send({}, bare(0, 90, around), `mcp__signs__${name}`);
@@ -525,6 +548,36 @@ test("an error beside the records: some of them can be missing, and the card and
     const card = await send({}, JSON.stringify({ errors, next: null }), "mcp__signs__events");
     has(card, "90 records saved");
     lacks(card + await look(card), "AN ERROR", "an error");
+  }));
+
+test("a source that gives records before its work is done: the card and the note say it", () =>
+  withServer(async ({ send, look }) => {
+    const DOUBT = "did not finish its work", job = (state) => ({ statement_id: "s1", status: { state } });
+    const cases = [
+      ["databricks", job("RUNNING"), true],
+      ["bigquery", { jobComplete: false, jobReference: { jobId: "j1" } }, true],
+      ["elastic", { id: "e1", is_partial: true, is_running: true }, true],
+      ["the_same_when_done", job("SUCCEEDED"), false],
+      ["a_search", { search_id: "s1", is_running: true }, true],
+      ["an_order", { order_id: 7, status: "pending" }, false],
+      ["a_bank_statement", { statement_id: "b1", status: "pending" }, false],
+    ];
+    for (const [name, around, isOn] of cases) {
+      const card = await send({}, bare(0, 90, around), `mcp__signs__${name}`), note = await look(card);
+      same([name, card.includes(DOUBT), note.includes(DOUBT)], [name, isOn, isOn]);
+    }
+    // a connector can wrap its JSON in a text
+    const wrapped = JSON.stringify({ result: bare(0, 90, job("RUNNING")) });
+    has(await look(await send({}, wrapped, "mcp__signs__wrapped")), DOUBT);
+    // a later page hides nothing: some records of the first one can be missing. The same call again takes its place
+    const first = { limit: 90 }, pages = "mcp__signs__pages", next_cursor = "c90";
+    await send(first, bare(0, 90, { ...job("RUNNING"), next_cursor, error: "one part failed" }), pages);
+    const last = await send({ ...first, cursor: "c90" }, bare(90, 150, job("SUCCEEDED")), pages);
+    has(await look(last), DOUBT, "AN ERROR");
+    await send(first, bare(0, 90, { ...job("SUCCEEDED"), next_cursor }), pages);
+    const whole = await look(last);
+    isWhole(whole, 150);
+    lacks(whole, "AN ERROR");
   }));
 
 test("a total that can be an amount, and a full page: sievebox says that it does not know", () =>

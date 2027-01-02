@@ -15,7 +15,8 @@ export function load(table) {
   const different = rows.length - twice;
   const gap = hasGap(pages, unit), noStart = hasNoStart(pages);
   const last = lastPage(pages, unit), total = newest(pages, "total"), maybe = newest(pages, "maybe");
-  const whole = gap || noStart ? false : isWhole(pages, last, { total, maybe, different });
+  const isLeast = pages.some((page) => page.isLeast);
+  const whole = gap || noStart ? false : isWhole(pages, last, { total, maybe, different, isLeast });
   // as many records as the call asked for, or a usual number, or as many as the longest page before it
   const isLongest = pages.every((page) => page.n <= last?.n);
   const isFull = last?.reached || ((last?.usual || pages.length > 1) && isLongest);
@@ -34,6 +35,7 @@ export function load(table) {
     maybe: whole !== true && maybe > different ? maybe : 0, // a "total" that can be a count or an amount
     isFull: whole === null && Boolean(isFull),
     isPart: pages.some((page) => page.isPart),
+    isOn: pages.some((page) => page.isOn), // until the same call comes again, when the work is done
     age: Date.now() - Math.min(...pages.map((page) => page.last)), // of the oldest page
   };
 }
@@ -114,13 +116,14 @@ function newest(pages, name) {
 
 /**
  * Is the list complete? null: the source does not say. A total that is reached decides, but not one that can count
- * one page only. If not, the last page decides: it says "more", it says "end", or it stopped saying "more".
+ * one page only, and not a minimum. If not, the last page decides: it says "more", it says "end", or it stopped saying
+ * "more".
  */
-function isWhole(pages, last, { total, maybe, different }) {
+function isWhole(pages, last, { total, maybe, different, isLeast }) {
   // "has_more: true" wins over a total: a total can be a cap
   if (last?.more === true && last.sure) return false;
   // with a bigger total beside it, the count can be all that the source gives: it decides nothing
-  const counted = maybe > different ? 0 : total;
+  const counted = maybe > different || isLeast ? 0 : total;
   if (isReached(counted, different, pages.map((page) => page.n))) return true;
   if (total > different || last?.more === true) return false;
   return last?.more === false || pages.some((page) => page.more === true) ? true : null;

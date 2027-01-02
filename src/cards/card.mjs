@@ -119,8 +119,9 @@ function aroundLines({ found, around }, isFirst) {
 
 /** Is this the whole list? Claude must know it before it counts. */
 function moreLines({ call }, isFirst) {
-  const { n, more, total, maybe, reached, usual, isPart } = call;
+  const { n, more, total, maybe, reached, usual, isPart, isOn } = call;
   return [
+    isOn && "NOT COMPLETE: the source did not finish its work. Call it again before you count or add.",
     isPart && "The source gives an error beside these records: some of them can be missing. " +
       "Read it in `around` before you count or add.",
     isFirst && total !== null && total > n &&

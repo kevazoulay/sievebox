@@ -10,6 +10,7 @@ import { plain } from "../lib/json.mjs";
 import { count } from "../lib/numbers.mjs";
 import { start } from "../lib/pipe.mjs";
 import { isScroll } from "../records/args.mjs";
+import { canChange } from "../records/work.mjs";
 import { list, noDoor } from "./files.mjs";
 import { MOST_TIME } from "./limits.mjs";
 import { recall, remember } from "./memory.mjs";
@@ -93,9 +94,11 @@ function questionOf(door, { method, path, params, body, query }) {
     );
   }
   if (!allows(door, verb, path)) {
+    const isOdd = /[^!-~]/.test(path) && allows(door, verb, encodeURI(path));
     throw new Error(
       `The door "${door.name}" does not let a script ${verb} ${String(path).slice(0, 80)}. ` +
-        `It lets: ${door.read.join(", ")}. A door only reads.`,
+        `It lets: ${door.read.join(", ")}. ` +
+        (isOdd ? "Write a space or an accent in a path with encodeURIComponent()." : "A door only reads."),
     );
   }
   return {
@@ -170,7 +173,7 @@ export function newDesk() {
       if (!running.has(door.name)) running.set(door.name, startDoor(door));
       answer = await running.get(door.name).ask(question);
       if (!("body" in answer)) return answer;
-      if (![question, answer.body].some(isScroll)) remember(key, answer);
+      if (![question, answer.body].some(isScroll) && !canChange(answer)) remember(key, answer);
     }
     // all() names its list: the link of a next page holds parameters of its own.
     const named = plain(request.list) ? { ...request.list, isAll: true } : question;

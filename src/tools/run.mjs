@@ -17,7 +17,8 @@ export const describe = (sources) => ({
     "so filter, count, add or group in the code.",
     `Sources: ${sources || 'none yet (tool `door`, action "guide")'}. In the code: ` +
     "await sources.NAME.all(path, params) gives every record of a list, all its pages: it sends params with each page. " +
-    "await sources.NAME.get(path, params) gives one answer. A database: await sources.NAME.query(sql) " +
+    "await sources.NAME.get(path, params) gives one answer, and the same one for ten minutes: " +
+    "get(path, params, { fresh: true }) asks the source again. A database: await sources.NAME.query(sql) " +
     "(a database can give a number as a text: use Number() before you add). " +
     "sources.NAME.notes says how the source works: read it before the first use. " +
     "One script can read several sources and join them.",
@@ -73,6 +74,6 @@ export async function call({ tables: names = [], code }, signal) {
   } finally {
     desk.close();
   }
-  note({ did: "run", out: result.length });
+  note({ did: "run", out: names.length ? result.length : 0 }); // only a table stands in for a connector result
   return result + noteAfter(loaded, desk.tallies, code);
 }

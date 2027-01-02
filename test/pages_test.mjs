@@ -6,6 +6,8 @@ import { fresh, has, lacks, ok, same, Server, test, value } from "./lib.mjs";
 
 const some = (name, n) => Array.from({ length: n }, (_, i) => ({ id: `${name}${i + 1}` }));
 const rows = some("r", 250);
+/** Records in an object, each one under its id, as Wikipedia gives them. */
+const byId = (some) => Object.fromEntries(some.map(({ id }, i) => [i + 700, { pageid: i + 700, title: id }]));
 /** A report on some campaigns, one line for each day: the id of a campaign comes again and again. */
 const report = (campaigns) => rows.map((_, i) => ({ id: i % campaigns + 1, day: Math.floor(i / campaigns) }));
 
@@ -445,6 +447,30 @@ const WAYS = {
     next: "answer.length === 100",
     answer: (q) => bare(Number(q.offset), { "content-range": `${q.offset}-${Number(q.offset) + 99}/250` }),
   },
+  wiki_pages: { // no list: an object holds the records, each one under its id
+    ask: 'get("/wiki_pages", { generator: "categorymembers", ...(mark ? { gcmcontinue: mark } : {}) })',
+    list: "query && Object.values(answer.query.pages)",
+    next: "answer.continue?.gcmcontinue",
+    answer: (q) => {
+      const { data, ...around } = page(
+        "data",
+        placeOf(q.gcmcontinue),
+        (next) =>
+          next ? { continue: { gcmcontinue: mark(next), continue: "gcmcontinue||" } } : { batchcomplete: "" },
+      );
+      return { ...around, query: { pages: byId(data) } };
+    },
+  },
+  csv: { // a text, and a header says that there is more
+    ask: 'get("/csv", { page: mark })',
+    first: "1",
+    list: 'trim().split("\\n").slice(1)',
+    next: 'answer.trim().split("\\n").length > 100 && mark + 1',
+    answer: (q) => {
+      const { data, link } = page("data", (q.page - 1) * 100, (next) => next ? { link: isNext } : {});
+      return new Response(tableOf(data), link ? { headers: { link } } : {});
+    },
+  },
   related: { // the records that the list names are more than the list, and the last page has none
     ask: 'get("/related", { page: mark })',
     first: "1",
@@ -504,6 +530,8 @@ const WAYS = {
   ),
 };
 
+const tableOf = (some) => `id,day\n${some.map(({ id }) => `${id},2026-01-01\n`).join("")}`;
+
 /** The loop that an agent writes. It ends with the list, or after `most` pages. */
 const loop = ({ door = "api", ask, list = "data", next, first = "null" }, most) =>
   `const out = [];
@@ -529,6 +557,8 @@ const UNCLEAR = [ // and these do not say it: the door can name a wrong place
   { paging: { page: 1, has_more: false } },
   { code: 40001, message: "no", data: null },
   { items: rows.slice(0, 1), data: null, deleted: { count: 0 } },
+  { total: 5 },
+  { data: {} },
 ];
 /** Lists for all(): what the source answers to these parameters. */
 const WHOLE = {
@@ -588,6 +618,11 @@ const WHOLE = {
   numbered: ({ page: n = 1 }) =>
     n > 3 ? FAILED : page("data", (n - 1) * 100, () => ({ page: Number(n), total_pages: 3 })),
   headed: ({ page: n = 1 }) => n > 3 ? FAILED : bare((n - 1) * 100, { "x-total-count": "250" }),
+  // the total counts one page only
+  counted: ({ page: n = 1 }) =>
+    bare((n - 1) * 100, n < 3 ? { "x-total-count": "100", link: isNext } : { "x-total-count": "50" }),
+  // the same total of one page, and the second page fails
+  cut: ({ page: n = 1 }) => n > 1 ? FAILED : bare(0, { "x-total-count": "100", link: isNext }),
   rick: ({ page: n = 1 }) =>
     n > 3 ? FAILED : page("data", (n - 1) * 100, (next) => ({ info: { next: next && "https://x.test" } })),
   // after its last page, this one sends nothing, and the next one leaves out its list
@@ -660,6 +695,14 @@ const WHOLE = {
     page("data", placeOf(cursor), (next) => ({ last: true, next: next && `/latest?cursor=${mark(next)}` })),
   // a link with many parameters
   crowded: () => ({ data: rows, next: `/crowded?${some("a", 100_000).map(({ id }) => id).join("&")}` }),
+  // many lists that stand apart, and a text that opens tags and closes none
+  groups: () => ({
+    data: rows,
+    groups: Object.fromEntries(some("g", 20_000).map(({ id }) => [id, { name: id, data: some(id, 2) }])),
+  }),
+  tags: () => new Response(`<k ${"b".repeat(2_000_000)}${"<k>".repeat(700_000)}`),
+  name: () => new Response(`<${"k-".repeat(1_000_000)}`),
+  lines: () => new Response("Accepted" + "\n".repeat(300_000), { status: 202 }),
   // many facts around the records
   counts: () => ({
     data: rows,
@@ -708,6 +751,31 @@ const TRAPS = {
       next: page === "3" ? null : "?page=3",
     }),
   },
+  "a round total, and a full last page": { // it can be a cap
+    ask: ["{ page: 1 }", "{ page: 2 }"],
+    answer: ({ page }) => ({ data: some(`p${page}-`, 500), total: 1000 }),
+    says: "there may be more",
+  },
+  "a round total, and a last page that is shorter": {
+    ask: ["{ page: 1 }", "{ page: 2 }", "{ page: 3 }"],
+    answer: ({ page }) => ({ data: some(`p${page}-`, page === "3" ? 200 : 400), total: 1000 }),
+  },
+  ...Object.fromEntries(
+    [ // a total that is reached, beside the word that it is a minimum, or that it is exact
+      ["a minimum, as in Elasticsearch", { total: { value: 90, relation: "gte" } }, "there may be more"],
+      ["a minimum, as in Solr", { numFound: 90, numFoundExact: false }, "there may be more"],
+      ["exact, as in Elasticsearch", { total: { value: 90, relation: "eq" } }],
+      ["exact, as in Solr", { numFound: 90, numFoundExact: true }],
+    ].map(([name, around, says]) => [`a total that is ${name}`, {
+      ask: ["{ size: 45, offset: 0 }", "{ size: 45, offset: 45 }"],
+      answer: ({ offset }) => ({ data: rows.slice(Number(offset), Number(offset) + 45), ...around }),
+      says,
+    }]),
+  ),
+  "more records than a total that is a minimum, to the end": {
+    ask: ["{ offset: 0 }", "{ offset: 100 }", "{ offset: 200 }"],
+    answer: ({ offset }) => page("data", Number(offset), () => ({ total: { value: 200, relation: "gte" } })),
+  },
   "an empty page that leads to a page of another list": {
     ask: ['{ kind: "a" }', '{ kind: "a", cursor: "t1" }', '{ kind: "b" }', '{ kind: "b", cursor: "t2" }'],
     answer: ({ kind, cursor }) =>
@@ -724,6 +792,85 @@ const TRAPS = {
   "a whole list, then a look at some records": {
     ask: ["{ limit: 100 }", "{ limit: 50 }"],
     answer: ({ limit }) => ({ data: rows.slice(0, limit), total: 100 }),
+  },
+  ...Object.fromEntries(
+    [["an id", (row) => row], ["no id", ({ id }) => ({ word: id })]].map(([name, rowOf]) => [
+      `a whole list of records with ${name}, then a look at one of them for the total`,
+      {
+        ask: ["{ page: 1 }", "{ page: 2 }", "{ page: 3 }", "{ limit: 1 }"],
+        answer: ({ page: n = 1, limit = 100 }) => {
+          const from = (n - 1) * 100;
+          return { data: rows.slice(from, from + Number(limit)).map(rowOf), total: 250 };
+        },
+      },
+    ]),
+  ),
+  // the source gives 50 records at most for one question, and the script goes on by its own number
+  ...Object.fromEntries(
+    Object.entries({
+      "to an empty page": () => ({}),
+      "where a flag says the end": (next) => ({ has_more: next !== null }),
+      "where the source gives the next place": (next) => ({ next_start: next }),
+    }).map(([name, around]) => [`a place that leaves out some records, ${name}`, {
+      ask: [0, 100, 200, 300].map((start) => `{ start: ${start}, limit: 100 }`),
+      answer: ({ start: from }) => {
+        const next = Number(from) + 50;
+        return { data: rows.slice(Number(from), next), ...around(next < rows.length ? next : null) };
+      },
+      says: "NOT COMPLETE: some records of /cap",
+    }]),
+  ),
+  "a source that gives 10 records, whatever the script asks": {
+    ask: ["{ offset: 0, limit: 100 }", "{ offset: 100, limit: 100 }"],
+    answer: ({ offset }) => ({ data: rows.slice(Number(offset), Number(offset) + 10) }),
+    says: "NOT COMPLETE: some records of /cap",
+  },
+  "a page number that is left out": {
+    ask: ["{}", "{ page: 2 }", "{ page: 4 }"],
+    answer: ({ page: n = 1 }) => ({ data: some(`p${n}-`, n === "4" ? 9 : 90) }),
+    says: "NOT COMPLETE: some records of /cap",
+  },
+  "an empty page that is far after the last records": {
+    ask: ["{ offset: 0, limit: 1000 }", "{ offset: 1000, limit: 1000 }"],
+    answer: ({ offset }) => ({ data: offset === "0" ? rows.slice(0, 100) : [] }),
+    says: "there may be more",
+  },
+  "a source that gives 100 records, and counts as many for each page as the script asks": {
+    ask: ["{ page: 1, limit: 1000 }", "{ page: 2, limit: 1000 }"],
+    answer: ({ page }) => ({ data: page === "1" ? rows.slice(0, 100) : [] }),
+    says: "there may be more",
+  },
+  "a list that ends with an empty page": {
+    ask: ["{ page: 1, limit: 100 }", "{ page: 2, limit: 100 }"],
+    answer: ({ page }) => ({ data: page === "1" ? rows.slice(0, 100) : [] }),
+  },
+  "places that the source gives, and that count something else": {
+    ask: ["{}", "{ start: 857 }", "{ start: 1930 }"],
+    answer: ({ start = 0 }) => ({
+      data: some(`s${start}-`, 100),
+      next_start: { 0: 857, 857: 1930 }[start] ?? null,
+    }),
+  },
+  "a source that hides some records, and counts them": {
+    ask: [0, 100, 200].map((offset) => `{ offset: ${offset}, limit: 100 }`),
+    answer: ({ offset }) => ({
+      data: rows.slice(Number(offset), Number(offset) + 100).filter((_, i) => (i + Number(offset)) % 31 > 2),
+    }),
+  },
+  "an empty page in the middle, where the source hides all": {
+    ask: [0, 100, 200].map((offset) => `{ offset: ${offset}, limit: 100 }`),
+    answer: ({ offset }) => ({
+      data: offset === "100" ? [] : rows.slice(Number(offset), Number(offset) + 100),
+    }),
+  },
+  "pages that start with the same record, with no id": {
+    ask: ["{}", "{ page: 1 }", "{ page: 2 }"],
+    answer: ({ page = 1 }) => ({ data: [{ word: "a" }, { word: `b${page}` }], total: 4 }),
+  },
+  "a whole list, and a source that does not read the page number": {
+    ask: ["{ page: 1 }", "{ page: 2 }"],
+    answer: () => ({ data: rows.slice(0, 90), total: 90 }),
+    says: "SOME RECORDS COME TWICE: /cap",
   },
   "a link that loses the filter": {
     ask: ['{ status: "open" }', "link"],
@@ -856,7 +1003,7 @@ const TRAPS = {
   },
   // campaigns for each of four days: a day does not end with its page
   ...Object.fromEntries(
-    [[100], [130], [190], [100, 400], [130, 520], [190, 760], [198, 792], [199, 796], [250, 1000]].map(
+    [[100], [130], [190], [100, 400], [130, 520], [190, 760], [198, 792], [199, 796], [225, 900]].map(
       ([size, total]) => {
         const days = [1, 2, 3, 4].map((n) => `2026-01-0${n}`);
         const lines = days.flatMap((day) => some("x", size).map(({ id }) => ({ id, clicks: 5, day })));
@@ -996,7 +1143,8 @@ const TRAPS = {
     says: "there may be more",
   },
   ...Object.fromEntries(
-    "rowLimit sysparm_limit pagination[limit] pagination[pageSize] searchCriteria[pageSize]".split(" ")
+    "rowLimit sysparm_limit pagination[limit] pagination[pageSize] searchCriteria[pageSize] limit_page_length"
+      .split(" ")
       .map((name) => [`as many records as "${name}" says`, {
         ask: [`{ "${name}": 70 }`],
         answer: () => ({ data: rows.slice(0, 70) }),
@@ -1029,7 +1177,7 @@ const TRAPS = {
     says: "there may be more",
   },
   "as many records as a number that is no size": {
-    ask: ["{ min_score: 42 }"],
+    ask: ["{ min_score: 42, account: 42, max_age_days: 42, page_id: 42 }"],
     answer: () => ({ data: rows.slice(0, 42) }),
   },
   "pages that stand in the text of a query, and a last page that leaves out its list": {
@@ -1038,6 +1186,125 @@ const TRAPS = {
       const from = Number(/startposition (\d+)/.exec(query)[1]) - 1;
       return { time: "now", ...(from < 200 ? { data: rows.slice(from, from + 100) } : {}) };
     },
+  },
+  // the source changes the order of its records between two questions
+  "two pages that start with the same record": {
+    ask: ["{ page: 1 }", "{ page: 2 }", "{ page: 3 }", "{ page: 3 }"],
+    answer: ({ page }) => ({
+      data: page === "3" ? [rows[40], ...rows.slice(80, 119)] : rows.slice(40 * page - 40, 40 * page),
+      total: 120,
+    }),
+    says: "1 minute ago, SOME RECORDS CAN COME TWICE: 1 id of /cap",
+  },
+  "pages that come again with one new record each": {
+    ask: ["{ page: 1 }", "{ page: 2 }", "{ page: 3 }", "{ page: 4 }"],
+    answer: ({ page }, from = page % 2 ? 0 : 50) => ({
+      data: page < 3
+        ? rows.slice(from, from + 50)
+        : [...rows.slice(from, from + 49), rows[150 + Number(page)]],
+      total: 200,
+    }),
+    says: "SOME RECORDS CAN COME TWICE: 98 ids of /cap",
+  },
+  "the keys of a Cosmos chain, to the end": {
+    ask: ["{}", "{ 'pagination.key': 'FAI1' }", "{ 'pagination.key': 'FAI2' }"],
+    answer: (asked) => {
+      const page = Number(asked["pagination.key"]?.at(-1) ?? 0),
+        next_key = page < 2 ? `FAI${page + 1}` : null;
+      return {
+        data: rows.slice(90 * page, 90 * page + 90 - 20 * page),
+        pagination: { next_key, total: "0" },
+      };
+    },
+  },
+  "a page that is not ready, and has no list": {
+    ask: ["{ page: 1 }", "{ page: 2 }"],
+    answer: ({ page }) =>
+      page === "1" ? { status: "ready", data: rows.slice(0, 37) } : { status: "processing" },
+    says: "NOT COMPLETE: the source did not finish its work when it answered /cap",
+  },
+  "a look at the first page, which then comes in another order": {
+    ask: ["{}", "{ page: 1 }", "{ page: 2 }"],
+    answer: ({ page = 1 }, [first, ...others] = rows.slice(40 * page - 40, 40 * page)) => ({
+      data: page === 1 ? [first, ...rows.slice(100, 139)] : [first, ...others],
+      total: 250,
+    }),
+    says: "in 3 answers, NOT COMPLETE: /cap",
+  },
+  // a list of 37 records, and a script that turns its pages by 100
+  ...Object.fromEntries(
+    ["{ offset: 0, limit: 100 }", "{}"].flatMap((first) =>
+      [{}, { total: 37 }].map((
+        around,
+      ) => [`a short list and its empty page: ${first}, ${Object.keys(around)}`, {
+        ask: [first, "{ offset: 100, limit: 100 }", "{ offset: 200, limit: 100 }"],
+        answer: ({ offset = "0" }) => ({ data: offset === "0" ? rows.slice(0, 37) : [], ...around }),
+      }])
+    ),
+  ),
+  "50 records, their total, and an empty page": {
+    ask: ["{ offset: 0, limit: 100 }", "{ offset: 100, limit: 100 }"],
+    answer: ({ offset }) => ({ data: offset === "0" ? rows.slice(0, 50) : [], total: 50 }),
+  },
+  "a mark of the next page in the offset, as in HubSpot": {
+    ask: ["{}", "{ offset: 16562 }", "{ offset: 48113 }"],
+    answer: ({ offset = 0 }) => {
+      const next = { 0: 16562, 16562: 48113 }[offset];
+      return { data: some(`h${offset}-`, 100), hasMore: next !== undefined, offset: next ?? 99999 };
+    },
+  },
+  "the offset of the question in the answer": {
+    ask: ["{ offset: 0, limit: 400 }", "{ offset: 400, limit: 400 }"],
+    answer: ({ offset }) => ({
+      data: rows.slice(0, 100).map(({ id }) => ({ id: offset + id })),
+      offset: Number(offset),
+    }),
+    says: "NOT COMPLETE: some records of /cap",
+  },
+  "another list in each answer, always the same, with no id": {
+    ask: [0, 100, 200].map((offset) => `{ offset: ${offset} }`),
+    answer: ({ offset }) => ({
+      open: { nodes: rows.slice(Number(offset), Number(offset) + 100), totalCount: 250 },
+      closed: { nodes: some("c", 40).map(({ id }) => ({ title: id })), totalCount: 100 },
+    }),
+    says: "gave 40 records, and the source says 100 in total",
+  },
+  "a header that says nothing of the pages": {
+    ask: ["{}"],
+    answer: () => Response.json(rows.slice(0, 100), { headers: { "x-truncated": "false" } }),
+    says: "there may be more",
+  },
+  // texts: a table with two records for each page, and three pages
+  ...Object.fromEntries(
+    Object.entries({
+      "a table with numbers": ["id,name", (n) => `${n},a`],
+      "a table of words": ["name,city", (n) => `n${n},Paris`],
+      "a table with no names": [null, (n) => `n${n},Paris`],
+      "a table with years as names": ["name,2025,2026", (n) => `n${n},5,6`],
+    }).flatMap(([name, [names, line]]) =>
+      [[3], [2, "NOT COMPLETE: /cap"]].map(([last, says]) => [`${name}, ${last} pages of 3`, {
+        ask: [1, 2, 3].slice(0, last).map((page) => `{ page: ${page} }`),
+        answer: ({ page }) => {
+          const lines = [2 * page - 1, 2 * page].map(line);
+          return new Response([...(names ? [names] : []), ...lines].join("\n"), {
+            headers: { "x-total-count": "6" },
+          });
+        },
+        says,
+      }])
+    ),
+  ),
+  "a table with no names, and an empty cell at the top of a page": {
+    ask: ["{ page: 1 }", "{ page: 2 }"],
+    answer: ({ page }) => {
+      const lines = page === "1" ? ["ann,1", "bob,2"] : ["cleo,", "dan,4"];
+      return new Response(lines.join("\n"), { headers: { "x-total-count": "4" } });
+    },
+  },
+  "a table with a line for each day of a month": {
+    ask: ["{}"],
+    answer: () =>
+      new Response(`day,n\n${some("", 30).map(({ id }) => `2026-11-${id.padStart(2, "0")},5`).join("\n")}`),
   },
   "a text after a full page": {
     ask: ["{ page: 1, limit: 100 }", "{ page: 2, limit: 100 }"],
@@ -1089,6 +1356,8 @@ const ONE = {
   "an empty page before the others": [{ files: [], nextPageToken: "t1" }, true],
   "the question how many": [{ items: [], total: 250 }, false],
   "one record with some words": [{ id: "r1", tags: ["a", "b"], total: 99 }, false],
+  "a thing with a cursor of its own": [{ id: 5, theme: "dark", cursor: "pointer" }, false],
+  "the next step of a form": [{ step: 1, next: "address" }, false],
   "rows that are lists, and their columns": [
     { data: { cols: [{ name: "day" }, { name: "n" }], rows: rows.map((_, i) => [i, 1]) }, row_count: 250 },
     false,
@@ -1107,13 +1376,27 @@ const ONE = {
       ["nbResults", 250],
       ["recordsFiltered", 250],
       ["next_batch", "t1"],
+      ["nextPageKey", "t1"],
+      ["pageKey", "t1"],
+      ["search_cutoff", true],
       ["continuation", "t1"],
       ["$skipToken", "t1"],
       ["nextPageNumber", 2],
+      ["next_page_offset", 101],
       ["moreDataAvailable", true],
       ["endOfRecords", false],
     ].map(([name, v]) => [name, [{ data: rows.slice(0, 100), [name]: v }, true]]),
   ),
+  "the next key of a Cosmos chain": [
+    { validators: rows.slice(0, 90), pagination: { next_key: "FAI=", total: "0" } },
+    true,
+  ],
+  "no next key": [{ validators: rows.slice(0, 90), pagination: { next_key: null, total: "0" } }, false],
+  "an empty page key, as in Alchemy": [{ result: { transfers: rows.slice(0, 90), pageKey: "" } }, false],
+  "the total of Tableau": [
+    { pagination: { pageNumber: "1", totalAvailable: "250" }, users: { user: rows.slice(0, 90) } },
+    true,
+  ],
   "the records before a filter, and those after it": [
     { data: rows, recordsTotal: 900, recordsFiltered: 250 },
     false,
@@ -1197,10 +1480,193 @@ const ONE = {
     { data: rows.slice(0, 100).map(({ id }, i) => ({ rel: i ? "other" : "first", id })), total: 900 },
     true,
   ],
-  "two lists in one answer: the total of the other one": [
-    { data: { other: { totalCount: 900, nodes: rows.slice(0, 2) }, mine: { nodes: rows, totalCount: 250 } } },
+  "the stars of a product, which are no records": [
+    { count: 1250, average: 4.2, ratings: { 1: { count: 50 }, 2: { count: 100 }, 3: { count: 1100 } } },
     false,
   ],
+  "records by id, and one that does not exist": [
+    {
+      continue: { plcontinue: "5|0" },
+      query: { pages: { "-1": { title: "Nothing" }, 736: { pageid: 736 } } },
+    },
+    true,
+    2,
+  ],
+  "a list of ids, as in PubMed": [{ esearchresult: { count: "250", idlist: ["5001", "5002"] } }, true, 2],
+  "a list of ids, and how the source read two words of the question": [
+    {
+      esearchresult: {
+        count: "3",
+        idlist: ["5001", "5002", "5003"],
+        translationset: [{ from: "a", to: "b" }, { from: "c", to: "d" }],
+      },
+    },
+    false,
+    3,
+  ],
+  "things with the names that the question gave them": [
+    { data: Object.fromEntries(some("repo", 50).map(({ id }) => [id, { id: `R_${id}` }])) },
+    false,
+    0,
+  ],
+  "a number that says if this is the last page": [{ is_last_page: 0, data: rows.slice(0, 90) }, true],
+  "the same number at the end": [{ is_last_page: 1, data: rows.slice(0, 90) }, false],
+  "two lists in one answer: the total of the other one": [
+    { data: { other: { totalCount: 900, nodes: rows.slice(0, 2) }, mine: { nodes: rows, totalCount: 250 } } },
+    true,
+  ],
+  "two lists in one answer, which are whole": [
+    { data: { other: { totalCount: 2, nodes: rows.slice(0, 2) }, mine: { nodes: rows, totalCount: 250 } } },
+    false,
+  ],
+  "the values of a filter, which are more than those that came": [
+    { results: rows, total: 250, facets: { brand: { total: 57, results: rows.slice(0, 9) } } },
+    false,
+  ],
+  "records in an object, each one under its id, and a next page": [
+    { continue: { gcmcontinue: "p|2", continue: "-||" }, query: { pages: byId(rows.slice(0, 40)) } },
+    true,
+    40,
+  ],
+  "no record, and the mark of a next page": [
+    { batchcomplete: "", continue: { gcmcontinue: "p|2", continue: "-||" } },
+    true,
+  ],
+  "a list that stands under nine names": [
+    "abcdefgh".split("").reduce((held, name) => ({ [name]: held }), { nodes: rows.slice(0, 90), next: "t1" }),
+    true,
+    90,
+  ],
+  // a sign can also be a text or a number
+  ...Object.fromEntries(
+    [
+      ["has_more", "true", true],
+      ["has_more", "false", false],
+      ["has_next", 1, true],
+      ["has_next", 0, false],
+      ["rows_truncated", 2000, true],
+      ["total", "1,250", true],
+    ].map(([name, v, isMore]) => [`${name}: ${v}`, [{ data: rows.slice(0, 90), [name]: v }, isMore]]),
+  ),
+  "the number of the records that are left": [
+    { response: { cursor: 0, results: rows.slice(0, 90), count: 90, remaining: 160 } },
+    true,
+  ],
+  "no record that is left": [
+    { response: { cursor: 160, results: rows.slice(0, 90), count: 90, remaining: 0 } },
+    false,
+  ],
+  "the number of the questions that are left": [
+    { data: rows.slice(0, 90), rate: { count: 1, limit: 100, remaining: 99 } },
+    false,
+  ],
+  "the same number alone": [{ data: rows.slice(0, 90), rate: { remaining: 99 } }, false],
+};
+
+const some90 = rows.slice(0, 90), lines90 = some90.map((row) => JSON.stringify(row)).join("\n");
+/** What the headers say of the next page, and texts that are lists: the answer, its headers, if more exists. */
+const SENT = {
+  "a mark of the next page": [some90, { "x-ms-continuationtoken": "t1" }, true],
+  "the number of the next page": [some90, { "x-next-page": "2" }, true],
+  "no number of a next page": [some90, { "x-next-page": "" }, false],
+  "the page and the number of pages": [some90, { "x-page": "1", "x-total-pages": "3" }, true],
+  "an object that says more": [some90, { "x-pagination": '{"TotalCount":250,"HasNext":true}' }, true],
+  "an object that says the end": [some90, { "x-pagination": '{"TotalCount":90,"HasNext":false}' }, false],
+  "an object that gives a total": [some90, { "x-pagination": '{"TotalCount":250}' }, true],
+  "a full page, and no more": [rows.slice(0, 100), { "x-has-more": "false" }, false, 100],
+  "the total of Copper": [some90, { "x-pw-total": "250" }, true],
+  "the questions that are left": [
+    some90,
+    { "x-ratelimit-remaining": "99", "x-ratelimit-limit": "100", "x-request-id": "r1" },
+    false,
+  ],
+  "a table, and a link": [tableOf(some90), { link: isNext }, true],
+  "a table, and a total": [tableOf(some90), { "x-total-count": "250" }, true],
+  "a table, and its own total": [tableOf(some90), { "x-total-count": "90" }, false],
+  "a table, and no word on the others": [tableOf(some90), {}, false],
+  "a table that holds the end of a line in quotes": [
+    `id,text\n${some90.map(({ id }) => `${id},"two\nlines"\n`).join("")}`,
+    { "x-total-count": "90" },
+    false,
+  ],
+  "lines of JSON, and a total": [lines90, { "x-total-count": "250" }, true],
+  "lines of JSON, and their own total": [lines90, { "x-total-count": "90" }, false],
+  "an object that says nothing of the pages": [some90, { "x-quota": '{"count":250,"period":"day"}' }, false],
+};
+
+/** What a source answers before its work is done, its status, and the name of that work. */
+const WORKING = {
+  databricks: [{ statement_id: "01ef-5a", status: { state: "PENDING" } }, 200, "01ef-5a"],
+  bigquery: [{ jobReference: { jobId: "job_5a", location: "EU" }, jobComplete: false }, 200, "job_5a"],
+  athena: [{ QueryExecution: { QueryExecutionId: "5a-01", Status: { State: "RUNNING" } } }, 200, "5a-01"],
+  elastic: [
+    { id: "Fm5a", is_partial: true, is_running: true, response: { hits: { hits: [] } } },
+    200,
+    "Fm5a",
+  ],
+  snowflake: [{ statementHandle: "01b2-5a", message: "Asynchronous execution in progress." }, 202, "01b2-5a"],
+  exports: [{ id: 12, status: "queued" }, 202, "12"],
+  esql: [{ id: "Fm5c", is_running: true }, 200, "Fm5c"],
+  esql_lists: [
+    { id: "Fm5d", is_running: true, documents_found: 0, columns: [], values: [] },
+    200,
+    "Fm5d",
+  ],
+  druid: [
+    { queryId: "query-5a", state: "ACCEPTED", schema: [{ name: "a" }, { name: "b" }] },
+    200,
+    "query-5a",
+  ],
+  cloudwatch: [{ status: "Scheduled", queryLanguage: "CWLI", results: [] }],
+  github: [{}, 202],
+  nothing: [null, 202],
+  state: [{ status: "running", data: [], has_more: true }, 200],
+  firecrawl: [{ success: true, status: "scraping", total: 36, completed: 0, data: [] }],
+  part: [{ status: "running", data: rows.slice(0, 20) }, 202],
+  text: ["Accepted", 202],
+  thing: [{ export: { id: "E-5", status: "running", columns: ["a", "b"] } }, 202],
+  named_list: [{ status: "running", products: [], error: "not ready" }],
+  rows_of_cells: [{ status: "Running", results: [[{ field: "a", value: "1" }]] }], // CloudWatch
+  echo: [{ status: "running", results: [], params: { ids: [5, 6] } }],
+  first_rows: [{ query_id: "Q-5", status: "running", data: rows.slice(10, 47), total: 37 }],
+  first_hits: [
+    { id: "Fm5b", is_partial: true, is_running: true, response: { hits: { hits: rows.slice(0, 20) } } },
+    200,
+    "Fm5b",
+  ],
+};
+/** And good answers that hold the same words, or the same status. */
+const DONE = {
+  search: [{ job_id: "J-7", report_id: 44, status: "running", data: rows.slice(0, 90), has_more: true }],
+  order: [{ id: 5, status: "pending", amount: 3 }],
+  bare_order: [{ order: "A-5", status: "processing", amount: 3 }],
+  match: [{ match: "a-b", status: "scheduled", results: [] }],
+  invitation: [{ email: "a@b.example", status: "accepted", items: [] }],
+  job_ad: [{ job: "Cook", job_language: "fr", status: "scheduled", items: [] }],
+  orders: [{ data: [{ id: 5, status: "pending" }, { id: 6, status: "pending" }] }],
+  job: [{ id: 5, run_id: 7, status: "in_progress", steps: [{ status: "queued" }, { status: "queued" }] }],
+  databricks: [{ statement_id: "01ef-5a", status: { state: "SUCCEEDED" }, result: { rows: [[1], [2]] } }],
+  metabase: [{ status: "completed", data: { rows: [[1], [2]], cols: [{ name: "a" }, { name: "b" }] } }, 202],
+  table: [tableOf(some90), 202],
+  // a thing that waits, beside an empty list
+  zone: [{ success: true, errors: [], messages: [], result: { id: "z5", status: "pending" } }],
+  json_api: [{ data: { type: "orders", id: "5", attributes: { status: "pending" } }, included: [] }],
+  refunds: [{ order: { id: 5, status: "processing" }, refunds: [] }],
+  order_and_list: [{ order: { id: 5, status: "pending" }, results: [] }],
+  survey: [{ survey: { id: 3, state: "not_started" }, answers: [] }],
+  parcel: [{ tracking_number: "1Z-5", status: "pending", events: [] }],
+  clock: [{ id: 5, hours: 2.1, is_running: true }],
+  clock_with_tags: [{ id: 5, hours: 2.1, is_running: true, tags: [] }],
+  house: [{ state: "RUNNING", components: ["light", "sun"], allowed: [] }], // as Home Assistant says it
+  queue: [{ name: "orders", state: "running", messages: 0, consumer_details: [] }], // RabbitMQ
+  connector: [{ name: "invented", connector: { state: "RUNNING" }, tasks: [], type: "sink" }], // Kafka
+  cluster: [{ cluster_id: "12-ab", cluster_name: "etl", state: "RUNNING", init_scripts: [] }], // Databricks
+  servers: [{ status: "running", results: rows.slice(0, 3) }],
+  bigquery: [{ jobReference: { jobId: "job_5a" }, jobComplete: true, totalRows: "0" }],
+  elastic: [{ is_partial: false, is_running: false, response: { hits: { hits: [] } } }],
+  ids_of_the_question: [{ results: [], total: 0, params: { ids: some("i", 50).map(({ id }) => id) } }],
+  ids_beside_rows: [{ ids: [5, 6], total: 37, rows: some("i", 37).map(({ id }) => ({ name: id })) }],
+  device: [{ isRunning: true, sessions: rows.slice(0, 37) }],
 };
 
 const three = some("r", 3);
@@ -1214,12 +1680,14 @@ const ERRORS = {
   wechat: { errcode: 40001, errmsg: "invalid credential" },
   exception: { exception: "RateLimit", data: [] },
   failure: { status: "failure", data: [] },
+  overpass: { version: 0.6, elements: [], remark: 'runtime error: Query timed out in "query" at line 1' },
+  google_maps: { error_message: "You have exceeded your quota.", results: [], status: "OVER_QUERY_LIMIT" },
+  google_places: { html_attributions: [], results: [], status: "INVALID_REQUEST" },
 };
 const MESSAGES = {
   tiktok: { code: 40100, message: "Too many requests", request_id: "r1", data: {} },
   lark: { code: 1254290, msg: "TooManyRequest", data: { items: [], total: 0 } },
   instagram: { meta: { code: 429, error_message: "Too many requests" }, data: [] },
-  google_maps: { error_message: "You have exceeded your quota.", results: [], status: "OVER_QUERY_LIMIT" },
   refused: { message: "Unauthorized" },
   brackets: "Rate limit exceeded (100 per minute)",
   etherscan: { status: "0", message: "NOTOK", result: "Max rate limit reached" },
@@ -1256,6 +1724,7 @@ const GOOD = {
   container: { Id: "ab12", Args: [], State: { Error: "No such file" } },
   alert: { sid: "NO12", error_code: "11200", log_level: "error" },
   deployment: { id: "d1", errorCode: "BUILD_FAILED", alias: [] },
+  build: { id: "b1", status: "TIMEOUT", steps: some("s", 3) },
   event: { message: "Started it", metadata: { name: "x.1" } },
   // a code or a message that says "OK", whatever its name is
   amap: { errcode: 10000, errmsg: "OK", data: [] },
@@ -1278,11 +1747,22 @@ const GOOD = {
   table: "id,name\n1,Invented\n",
   header: "First name,Last name",
   lines: '{"id": 1}\n{"id": 2}\n',
-  xml: '<?xml version="1.0"?><rows><row id="1"/></rows>',
   settings: "[package]\nname = 1",
+  readme: '<img src="logo.png">\n\n# Invented\n\nIt does nothing.',
+  piece: "<b>Invented</b>",
 };
 
-const seen = new Set();
+/** Nothing in XML says which tags are the records. The first one says that it is XML, and a header does for the others. */
+const XML = {
+  rows: '<?xml version="1.0"?><rows><row id="1"/></rows>',
+  storage:
+    "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>a</Key></Contents></ListBucketResult>",
+  feed:
+    '<rss version="2.0"><channel><item><description><![CDATA[<p>a<br>b</p>]]></description></item></channel></rss>',
+  error: '<answer xmlns:i="urn:x"><Error i:nil="true"/><orders/></answer>',
+};
+
+const seen = new Set(), asks = {};
 const api = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async (request) => {
   const { pathname, searchParams } = new URL(request.url), name = pathname.split("/")[1];
   if (pathname.endsWith("/two")) {
@@ -1297,12 +1777,31 @@ const api = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async 
     await new Promise((done) => setTimeout(done, 200 - from));
     return Response.json(page("data", from, (next) => ({ has_more: next !== null })));
   }
+  if (name === "sent") {
+    const [body, headers] = SENT[searchParams.get("name")];
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { headers });
+  }
+  // the work of these is done when a script asks for the third time, or asks for the work by its name
+  if (name === "work") {
+    const [, , work, id] = pathname.split("/"), isDone = ++asks[work] > 2 || id;
+    const [body, status = 200] = isDone ? [{ status: "done", data: rows.slice(0, 90) }] : WORKING[work];
+    return body ? Response.json(body, { status }) : new Response(null, { status });
+  }
+  if (name === "done") {
+    const [body, status = 200] = DONE[pathname.split("/")[2]];
+    return Response.json(body, { status });
+  }
   const asked = request.method === "POST" ? await request.json() : Object.fromEntries(searchParams);
   if (name === "said") {
-    const body = { ...ERRORS, ...MESSAGES, ...GOOD }[asked.name] ?? { data: three };
-    return new Response(typeof body === "string" ? body : JSON.stringify(body));
+    const body = { ...ERRORS, ...MESSAGES, ...GOOD, ...XML }[asked.name] ?? { data: three };
+    const isXml = Object.hasOwn(XML, asked.name) && asked.name !== "rows";
+    const headers = isXml ? { "content-type": "application/atom+xml; charset=utf-8" } : {};
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { headers });
   }
-  if (name.startsWith("cap-")) return Response.json(Object.values(TRAPS)[name.slice(4)].answer(asked));
+  if (name.startsWith("cap-")) {
+    const said = Object.values(TRAPS)[name.slice(4)].answer(asked);
+    return said instanceof Response ? said : Response.json(said);
+  }
   const answer = WHOLE[name] ?? (name === "search" ? WAYS.scroll : WAYS[name]).answer;
   const said = answer(asked, pathname), isWhole = said instanceof Response;
   if (isWhole || Array.isArray(said)) return isWhole ? said.clone() : Response.json(said);
@@ -1341,6 +1840,7 @@ async function start() {
   return { server, run: (code) => server.call("run", { code }) };
 }
 const isAlert = (answer) => answer.includes("NOT COMPLETE");
+const DOUBTS = ["NOT COMPLETE", "TWICE", "may be more", "AN ERROR", "got an error"];
 
 test("a loop over the pages of a real API: no alert when it ends, and one when it stops too early", async () => {
   const { server, run } = await start();
@@ -1365,6 +1865,54 @@ test("a loop over the pages of a real API: no alert when it ends, and one when i
     same([name, isAlert(answer)], [name, more]);
     if (records !== undefined) has(answer, `(read api: ${records} records in 1 answer`);
   }
+  for (const [name, [, , more, records = 90]] of Object.entries(SENT)) {
+    const answer = await run(`await sources.api.get("/sent", { name: "${name}" }); result = 1`);
+    same([name, isAlert(answer)], [name, more]);
+    has(answer, `(read api: ${records} records in 1 answer`);
+    lacks(answer, "may be more");
+  }
+  await server.close();
+});
+
+test("an answer that comes before the work is done: the note says so, and a script can wait for the end", async () => {
+  const { server, run } = await start();
+  const ask = (path) => `await sources.api.get("/work/${path}")`;
+  for (const [name, [, , id]] of Object.entries(WORKING)) {
+    const early =
+      `NOT COMPLETE: the source did not finish its work when it answered /work/${name}: ask it again`;
+    asks[name] = 0;
+    const note = await run(`${ask(name)}; result = 1`);
+    has(note, early);
+    lacks(note, "more pages", ...DOUBTS.slice(1));
+    // The memory keeps no such answer: the same question gets the next one.
+    asks[name] = 0;
+    const whole = await run(
+      `let answer, n = 0;
+       do { answer = ${ask(name)}; } while (answer?.status !== "done" && ++n < 9);
+       result = [n, answer.data.length]`,
+    );
+    same([name, value(whole)], [name, [2, 90]]);
+    lacks(whole, ...DOUBTS);
+    if (!id) continue;
+    // A script can also ask for the work by the name that the source gave it.
+    for (const second of [ask(`${name}/${id}`), `await sources.api.get("/done/job", { job: "${id}" })`]) {
+      asks[name] = 0;
+      lacks(
+        await run(`await sources.api.get("/work/${name}", { q: 312 }); ${second}; result = 1`),
+        ...DOUBTS,
+      );
+    }
+  }
+  // What the source said of its pages counts, also when a later question holds a name of that answer.
+  const search =
+    `await sources.api.get("/done/search"); await sources.api.get("/done/order", { report: 44 })`;
+  has(
+    await run(`${search}; result = 1`),
+    "NOT COMPLETE: the last answer of /done/search said that more pages",
+  );
+  for (const name of Object.keys(DONE).filter((name) => name !== "search")) {
+    lacks(await run(`await sources.api.get("/done/${name}"); result = 1`), ...DOUBTS);
+  }
   await server.close();
 });
 
@@ -1377,10 +1925,14 @@ test("a long text in a question, such as an image, and an answer with many facts
     'post("/apollo/read", { page: 3, data: JSON.parse(`{"data":`.repeat(500) + "1" + "}".repeat(500)) })': 50,
     'get("/counts")': 250,
     'get("/crowded")': 250,
+    'get("/groups")': 250,
+    'get("/tags")': 0,
+    'get("/name")': 0,
+    'get("/lines")': 0,
   };
   for (const [ask, records] of Object.entries(questions)) {
     const from = Date.now();
-    same([ask, value(await run(`result = (await sources.api.${ask}).data.length`))], [ask, records]);
+    same([ask, value(await run(`result = (await sources.api.${ask}).data?.length ?? 0`))], [ask, records]);
     ok(Date.now() - from < 10_000, `${ask} took ${Date.now() - from} ms`);
   }
   await server.close();
@@ -1399,7 +1951,7 @@ test("a script that read too little or too much: the note says it, whatever the 
        result = n`,
     );
     if (says) has(answer, says);
-    else lacks(answer, "NOT COMPLETE", "TWICE", "may be more", "AN ERROR", "got an error");
+    else lacks(answer, ...DOUBTS);
     if (counts) has(answer, `: ${counts} records in `);
   }
   await server.close();
@@ -1417,7 +1969,12 @@ test("an answer with the status 200 and no record: the note says so, and nothing
   for (const name of Object.keys(GOOD)) {
     const note = await noteOf(name);
     has(note, "1\n(read api: ");
-    lacks(note, "got an error", "with no record", "GAVE AN ERROR");
+    lacks(note, "got an error", "with no record", "GAVE AN ERROR", "in XML");
+  }
+  for (const name of Object.keys(XML)) {
+    const note = await noteOf(name);
+    has(note, "0 records in 1 answer, 1 answer in XML: this note counts no record there, so check the total");
+    lacks(note, ...DOUBTS, "with no record");
   }
   for (const name of ["tracker", "tracker_again"]) has(await noteOf(name), "2 records in 1 answer");
   has(await noteOf("series"), "24 records in 1 answer");
@@ -1467,6 +2024,7 @@ test("all() reads a list to its end, and it stops when the same records come aga
     "paged/flagged": [250],
     "paged/numbered": [250],
     "bare/headed": [250],
+    "bare/counted": [250],
     "paged/rick": [250],
     "paged/lichess": [250],
     "paged/zoho": [250],
@@ -1499,6 +2057,7 @@ test("all() reads a list to its end, and it stops when the same records come aga
     "paged/locked": 403,
     "paged/down": 500,
     "bare/stars": 422,
+    "bare/cut": 400,
   };
   for (const [place, status] of Object.entries(errors)) {
     has(await all(place), `Error: The source answered ${status}`);

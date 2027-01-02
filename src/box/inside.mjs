@@ -99,7 +99,7 @@ function pageCheck() {
 function saysEnd({ body, more: isNext, total: inHeader }, place, sizes) {
   const { rows, rest } = recordsAt(body, place) ?? { rows: [], rest: {} },
     { more, sure, isEnd } = hasMore(rest),
-    { count: inBody, maybe } = total(rest, rows);
+    { count: inBody, maybe, isLeast } = total(rest, rows);
   const read = sizes.reduce((all, n) => all + n, 0), said = inBody ?? inHeader;
   if (said > read || maybe > read) return false; // it counts more records than it gives, as a search of GitHub does
   if (sure || isEnd) return isEnd;
@@ -107,7 +107,7 @@ function saysEnd({ body, more: isNext, total: inHeader }, place, sizes) {
   // that it gives is full, and names no next one.
   const isShort = sizes.at(-1) < sizes[0];
   return (!more && isNext === false && isShort) ||
-    isReached(said, read, more || isNext ? sizes : [...sizes, 0]);
+    (!isLeast && isReached(said, read, more || isNext ? sizes : [...sizes, 0]));
 }
 
 /**
@@ -149,7 +149,13 @@ async function all(door, { path, params }, { max } = {}) {
   const asked = { path, params }, sizes = [], names = new Set();
   let place = { path, params: params ?? {} }, page = 0, isPastEnd = false;
   for (; place && page < MOST_PAGES && out.length < most; page++) {
-    const answer = await ask({ door: door.name, method: "GET", ...place, list: asked, isPastEnd });
+    const answer = await ask({
+      door: door.name,
+      method: "GET",
+      ...place,
+      list: { ...asked, isStart: page === 0 },
+      isPastEnd,
+    });
     if (!("body" in answer)) return out; // the list had ended, and the source refused one page more
     const { body } = answer;
     listPath ??= recordsIn(body, place.path)?.path;

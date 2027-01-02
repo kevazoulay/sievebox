@@ -505,6 +505,9 @@ test("a door only reads, and only what it lists", async () => {
   // One question for each guard, to prove that the desk calls it. The attacks are in guards_test.mjs.
   const refused = {
     'sources.crm.get("/v2/%2e%2e/v1/users")': "does not let a script GET /v2/%2e%2e/v1/users",
+    'sources.crm.get("/v2/\u00e9t\u00e9")':
+      "It lets: GET /v2/**, POST /v2/deals/search. Write a space or an accent",
+    'sources.crm.get("/v1/\u00e9t\u00e9")': "A door only reads.", // the right way to write it does not help
     'sources.crm.post("/v2/deals", { title: "x" })': "does not let a script POST /v2/deals",
     'sources.crm.post("/v2/deals/search", { query: "mutation { deleteDeal(id: 1) { id } }" })':
       "a mutation writes",
@@ -1025,6 +1028,7 @@ test("the tool door: the guide, the test of a door, and the list that every agen
   has(
     await server.call("door", { action: "guide" }),
     '"key": the NAME of an environment variable',
+    "for a door with POST rules only",
     `The user puts both in ${ENVIRONMENT}`,
     KEEP_OUT,
   );
@@ -1044,6 +1048,15 @@ test("the tool door: the guide, the test of a door, and the list that every agen
     "The source says that more pages exist.",
   );
   same(leaks(tested), []);
+  has( // an account with no record yet
+    await server.call("door", {
+      action: "test",
+      name: "crm",
+      path: "/v2/filtered",
+      params: { status: "none" },
+    }),
+    'names: data, additional_data. "data" is an empty list: with no record there yet, the door can be right.',
+  );
   const second = new Server(data, { CRM_TOKEN: KEY, SIEVEBOX_ALLOW: await pass(check(CRM)) }),
     hello = await second.ask("initialize", {}),
     tools = (await second.ask("tools/list", {})).result.tools;
@@ -1053,6 +1066,11 @@ test("the tool door: the guide, the test of a door, and the list that every agen
     hello.result.instructions,
   );
   await second.close();
+  lacks(await server.call("door", { action: "add", door: { ...CRM, notes: "other notes" } }), "replaced");
+  has(
+    await server.call("door", { action: "add", door: { ...CRM, url: "https://other.example" } }),
+    "It replaced a door of the same name. The old one: It leads to http://127.0.0.1:",
+  );
   ok(
     (await server.call("door", { action: "remove", name: "crm" })).includes("deleted") &&
       (await server.call("door", { action: "show", name: "crm" })).startsWith('Error: No door "crm"'),
@@ -1061,8 +1079,9 @@ test("the tool door: the guide, the test of a door, and the list that every agen
 });
 
 test("a long list of doors says how many it does not show", async () => {
-  const data = fresh(), server = new Server(data), about = "x".repeat(200);
-  const names = Array.from({ length: 40 }, (_, i) => `door_${i + 10}`);
+  const data = fresh(), about = "x".repeat(200);
+  const names = [...Array.from({ length: 40 }, (_, i) => `door_${i + 10}`), "zoo"]; // only the last one is open
+  const server = new Server(data, { SIEVEBOX_ALLOW: await pass(check({ ...CRM, name: "zoo", about })) });
   await server.call("door", { action: "list" }); // it makes the folder
   for (const name of names) {
     Deno.writeTextFileSync(`${data}/doors/${name}.json`, JSON.stringify({ ...CRM, name, about }));
@@ -1071,6 +1090,7 @@ test("a long list of doors says how many it does not show", async () => {
   ok(lines.every((line) => line.endsWith(`"${about}".`)), "a door is cut"); // each door is whole
   same(last, `[${names.length - lines.length} more lines are not shown]`);
   ok(lines.join("\n").length < 8000 && lines.length > 5, `${lines.length} doors`);
+  has((await server.ask("tools/list", {})).result.tools[0].description, `Sources: zoo (api: ${about})`);
   await server.close();
 });
 
@@ -1257,6 +1277,15 @@ test("two reads of one path with two filters are two lists, and the note names t
   );
   same(leaks(told), []);
   lacks(told, "858");
+  // and a short value in a variable shows when it stands in quotes in the script
+  has(
+    await run(
+      `let n = 0;
+       for (const status of ["won"]) n += (await sources.crm.get("/v2/filtered", { status, limit: 9 })).data.length;
+       result = n`,
+    ),
+    "NOT COMPLETE: the last answer of /v2/filtered?status=won said",
+  );
   // No alert for a list that a script read to its end with a loop of get(). What turns the page is the
   // parameter that the door names, or another one that carries the mark of the source.
   // The loop can start with no mark, or with an empty one: an empty value is no filter.
@@ -1362,7 +1391,9 @@ test("a filter that is not an object of names and values is an error, and not a 
     '"status=won"',
     'new Map([["status", "won"]])',
     '["status", "won"]',
-    '{ params: { status: "won" } }', // the form of other libraries
+    '{ params: { status: "won" } }', // the forms of other libraries
+    '{ query: { status: "won" } }',
+    '{ searchParams: { status: "won" } }',
   ];
   for (const params of wrong) {
     for (

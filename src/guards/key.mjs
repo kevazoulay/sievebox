@@ -6,41 +6,92 @@ export const SHORTEST = 8; // characters
 /** A key of a few characters could be a part of the data: nothing could then keep it out of an answer. */
 export const isTooShort = (secret) => secret.length < SHORTEST;
 
-/** A number in hexadecimal, with big letters or small ones: "2F" or "2f". */
-const hex = (n, length) =>
-  n.toString(16).padStart(length, "0").replace(/[a-f]/g, (c) => `[${c}${c.toUpperCase()}]`);
+const hex = (n, length) => n.toString(16).padStart(length, "0");
 
 /**
  * A sign of a key, in each way to write it, as a part of a regular expression. An address holds "%2F" for "/", and
- * "%252F" when it stands in another address. A text of JSON holds "\/" or "\u002f". Each source codes the signs that
- * it wants, and no source codes a letter or a digit.
+ * "%252F" when it stands in another address. A text of JSON holds "\/" or "\u002f", and a web page "&#x2F;" or "&#47;".
+ * Each source codes the signs that it wants, and no source codes a letter or a digit.
  */
 function waysOf(sign) {
   const code = sign.codePointAt(0), bytes = [...new TextEncoder().encode(sign)];
   const inAddress = bytes.map((byte) => `%(?:25){0,9}${hex(byte, 2)}`).join("") +
     (sign === " " ? "|\\+" : "");
-  return `(?:\\\\{0,9}(?:\\u{${code.toString(16)}}|u${hex(code, 4)})|${inAddress})`;
+  const inPage = `&#(?:x0*${code.toString(16)}|0*${code});`;
+  return `(?:\\\\{0,9}(?:\\u{${code.toString(16)}}|u${hex(code, 4)})|${inAddress}|${inPage})`;
 }
 
-/** What a request carries of a "basic" pair: its base64. A source can also repeat its name or its password alone. */
-function partsOf(pair) {
-  const parts = pair.split(/:(.*)/s).filter((part) => part && !isTooShort(part));
-  return [btoa(pair), btoa(pair).replace(/=+$/, ""), ...parts];
-}
+/** The base64 of a text, with its end and without. It cannot hold each letter: then there is none. */
+const in64 = (text) => /^[\0-\xff]*$/.test(text) ? [btoa(text), btoa(text).replace(/=+$/, "")] : [];
 
 /** The key alone, when a variable holds a word before it, as its header wants: "Token token=KEY". */
 const bareKey = (secret) => /^\S+\s+(?:\w+=)?"?([^"]+)/.exec(secret)?.[1] ?? secret;
 
-/** The forms of a key in an answer. The longest goes first: a short one can be a part of it. */
+/**
+ * The forms of a key in an answer, in big letters or small ones. The longest goes first: a short one can be a part of it.
+ * A source can repeat the name or the password of a "basic" pair alone. Many sources take the key as the name, with no
+ * password or with a short one, such as "x". If not, the name can also be a word of the data, so it keeps its letters.
+ * And an email stays: a script can look for the tickets of that person.
+ * `halves`: the texts whose pieces are secret too.
+ */
 export function formsOf(secret, place) {
-  const bare = bareKey(secret), own = place === "basic" ? partsOf(secret) : [];
-  const texts = new Set([secret, ...(isTooShort(bare) ? [] : [bare]), ...own]);
-  return [...texts].sort((a, b) => b.length - a.length)
-    .map((text) => new RegExp(text.replace(/[^a-z0-9]/giu, waysOf), "gu"));
+  const [name, password = ""] = place === "basic" ? secret.split(/:(.*)/s) : [];
+  const key = (isTooShort(password) ? name : password) || bareKey(secret);
+  const texts = new Set(
+    [secret, key, name?.includes("@") ? null : name, ...in64(secret), ...in64(key)].filter((x) =>
+      x && !isTooShort(x)
+    ),
+  );
+  const flagsOf = (text) => text === name && text !== key ? "gu" : "giu";
+  const forms = [...texts].sort((a, b) => b.length - a.length)
+    .map((text) => new RegExp(text.replace(/[^a-z0-9]/giu, waysOf), flagsOf(text)));
+  const cut = [
+    ...(key.includes("@") ? [] : [key, encodeURIComponent(key)]),
+    ...(place === "basic" ? in64(secret) : []),
+  ];
+  return Object.assign(forms, { halves: [...new Set(cut)].filter(isLong).map(halfOf) });
+}
+
+const MIDDLE = 8; // characters
+const isLong = (text) => text.length >= 2 * MIDDLE;
+/** A text whose pieces are secret, and how to find its middle: `from` is where that starts. */
+function halfOf(text) {
+  const from = Math.floor((text.length - MIDDLE) / 2);
+  const middle = text.slice(from, from + MIDDLE).replace(/[^a-z0-9]/gi, "\\$&");
+  return { text, from, middle: new RegExp(middle, "gi") };
+}
+/**
+ * A piece with no digit can be words of the data: the name of a company, when its password is that name and a year. So
+ * the digits of the key all stand at one end. And four consonants in a row are no name.
+ */
+const canBeWords = (piece, key) =>
+  /^(\d+\D+|\D+\d+\W?)$/.test(key) && !/\d|[A-Z]{2}/.test(piece) && !/[b-df-hj-np-tv-xz]{4}/i.test(piece);
+const isSame = (a, b) => a !== undefined && a.toLowerCase() === b?.toLowerCase();
+
+/**
+ * A text without a piece of the key: a source can cut the key in its error. A piece counts when it is longer than half
+ * of the key by 4 characters: it then holds the middle of it. A shorter one can be data, such as the name of an account.
+ */
+function cleanHalf(said, { text, from, middle }) {
+  let out = "", done = 0;
+  for (const { index: at } of said.matchAll(middle)) {
+    let start = at, end = at + MIDDLE;
+    while (start > done && isSame(said[start - 1], text[from - (at - start) - 1])) start--;
+    while (isSame(said[end], text[from + end - at])) end++;
+    const piece = text.slice(from - (at - start), from + end - at);
+    if (at < done || piece.length < text.length / 2 + MIDDLE / 2 || canBeWords(piece, text)) continue;
+    out += `${said.slice(done, start)}[key]`;
+    done = end;
+  }
+  return done ? out + said.slice(done) : said;
 }
 
 /** A text with no key in it. */
-export const clean = (text, forms) => forms.reduce((out, form) => out.replaceAll(form, "[key]"), text);
+export function clean(text, forms) {
+  if (text.length < SHORTEST) return text; // most names and values: no form of a key is that short
+  const out = forms.reduce((out, form) => out.replaceAll(form, "[key]"), text);
+  return (forms.halves ?? []).reduce(cleanHalf, out);
+}
 
 /**
  * An answer with no key in it. It is cleaned after it is read as JSON, text by text and name by name: a

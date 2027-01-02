@@ -1,14 +1,20 @@
 // The parameters of a request: what a script can give, and the text of each one in the address.
 import { literal, plain } from "../lib/json.mjs";
+import { norm } from "../lib/text.mjs";
 
+const HOLDER = /^(params|parameters|query|qs|querystring|queryparams|searchparams)$/;
 /**
  * Throws when the parameters are not an object of names and values. A text has no names, and JSON turns a
  * URLSearchParams or a Map into {}: the filter would be lost, and the list would look right. The same for the form of
- * other libraries: { params: { status: "won" } }.
+ * other libraries: { params: { status: "won" } }, or { query: { status: "won" } }.
  */
 export function checkParams(params) {
-  if (params != null && (!literal(params) || plain(params.params))) {
-    throw new Error('params is an object of names and values: { status: "won" }.');
+  const isHolder = ([name, value]) => HOLDER.test(norm(name)) && plain(value);
+  if (params != null && (!literal(params) || Object.entries(params).some(isHolder))) {
+    throw new Error(
+      'params is an object of names and values: { status: "won" }. If a source wants an object in one of them, ' +
+        "give its text: JSON.stringify(object).",
+    );
   }
 }
 

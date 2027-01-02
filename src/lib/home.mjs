@@ -11,10 +11,14 @@ export const ENDED = `${ROOT}/ended`;
 export const LOG = `${ROOT}/log.jsonl`;
 export const LOCK = `${ROOT}/lock`; // for a file that several processes change
 
-/** Call this first. Without a data folder, sievebox does nothing. */
+/**
+ * Call this first. Without a data folder, sievebox does nothing. The process then works in this folder, also when it was
+ * made again: no program starts from a folder that is gone.
+ */
 export function open() {
   if (!ROOT) throw new Error("no data folder");
   for (const dir of [TABLES, ENDED]) makeFolder(dir);
+  Deno.chdir(ROOT);
   return ROOT;
 }
 

@@ -17,7 +17,7 @@ let sources = ""; // the doors that are open, as a text for the agent
 
 async function findSources() {
   const open = [];
-  for (const one of list().slice(0, 30)) {
+  for (const one of list()) {
     if (!await isOpen(one)) continue;
     open.push(`${one.name} (${kindOf(one)}${one.about ? `: ${one.about}` : ""})`);
   }
@@ -71,7 +71,7 @@ const methods = {
   "initialize": (params) => ({
     protocolVersion: versionFor(params?.protocolVersion),
     capabilities: { tools: { listChanged: true } },
-    serverInfo: { name: "sievebox", version: "0.5.3" },
+    serverInfo: { name: "sievebox", version: "0.5.4" },
     instructions: instructions(),
   }),
   "ping": () => ({}),

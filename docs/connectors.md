@@ -45,6 +45,7 @@ Without a proof, the call gets its own table.
 | The source gives a `total` that can be a count or an amount | "if it counts records, the list is NOT COMPLETE" |
 | The last page is full, and the source says nothing of a next one | "there may be more records" |
 | The source gives an error beside its records | "some of them can be missing" |
+| The source gives some records while its query still runs | "the source did not finish its work" |
 | One page of ten failed, and the sum looks right | "A PAGE IS MISSING" (with page numbers and offsets) |
 | The table starts at page 3 | "THE FIRST PAGE IS NOT IN THIS TABLE: it starts at page 3" |
 | The same records came in two calls | "200 OF THEM COME IN TWO CALLS" |

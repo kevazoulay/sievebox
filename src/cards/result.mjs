@@ -12,6 +12,7 @@ import { fieldsOf } from "../records/fields.mjs";
 import { isCode } from "../records/mask.mjs";
 import { findRows, outside, reading } from "../records/records.mjs";
 import { asksFor, flat, hasOwnLimit, isScroll, isUsual } from "../records/args.mjs";
+import { isUndone } from "../records/work.mjs";
 import { cardOfFields, cardOfRecords, OUR_TOOLS } from "./card.mjs";
 import { dictionary } from "./dictionary.mjs";
 import { note } from "./log.mjs";
@@ -78,11 +79,16 @@ async function cardFor({ tool_name: tool, tool_input, tool_response, session_id:
 
   const where = place ?? startOf(args), unit = old?.unit ?? where.unit;
   const table = old?.name ?? await nameOf(session, tool, args);
-  const call = { ...await callOf(args, where, found), isPart: isPart(answer.value, found.path) };
+  const beside = outside(answer.value, found.path); // null: the answer is the list, and no more
+  const call = {
+    ...await callOf(args, where, found),
+    isPart: isPart(answer.value, found.path),
+    isOn: isUndone({ body: beside, hasRecords: true }, JSON.stringify(args)),
+  };
   // its tables are gone, and no new one must stay
   if (await hasEnded(session)) return leave("the session ended");
   const hasAround = answer.around || found.path.length;
-  const around = hasAround ? { text: answer.around, value: outside(answer.value, found.path) } : null;
+  const around = hasAround ? { text: answer.around, value: beside } : null;
   if (old && !n) { // the table learns that the list ends here, and Claude reads the empty page as it is
     addCall(table, call, { rows, around });
     return leave("an empty page");
@@ -151,7 +157,7 @@ async function callOf(args, { order, first, late, turn, isGuess }, { rows, rest 
   // know if there is more.
   const isSlice = reached && hasOwnLimit(args);
   const { more, sure } = isSlice ? { more: null } : hasMore(rest);
-  const { count: said, maybe } = isSlice ? { count: null } : total(rest, rows);
+  const { count: said, maybe, isLeast } = isSlice ? { count: null } : total(rest, rows);
   // in a scroll, the same call gets the next page: its records tell it
   const id = await hash(isScroll(args) ? [sorted(args), rows] : sorted(args), 12), edges = edgesOf(rows);
   // what the call itself sent is no mark: the link of the next page can hold its filters again
@@ -169,6 +175,7 @@ async function callOf(args, { order, first, late, turn, isGuess }, { rows, rest 
     sure,
     total: said,
     maybe,
+    isLeast,
     reached,
     usual: isUsual(rows, args, said),
   };

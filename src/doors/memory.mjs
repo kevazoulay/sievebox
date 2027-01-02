@@ -1,4 +1,5 @@
-// The memory of the desk: an answer of a source is used again for ten minutes. It never goes to the disk.
+// The memory of the desk: an answer of a source is used again for ten minutes. It never goes to the disk. The desk keeps
+// no answer that says "running" or "pending": a script can ask again and again, until the work is done.
 import { MOST } from "./limits.mjs"; // here, the characters of all the answers together
 
 const KEEP = 6e5; // an answer stays ten minutes

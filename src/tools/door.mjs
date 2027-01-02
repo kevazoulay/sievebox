@@ -12,7 +12,7 @@ import { plural, wholeLines } from "../lib/text.mjs";
 import { hasMore, isMark } from "../records/around.mjs";
 import { emptyOnes, fieldsOf, fullAndEmpty } from "../records/fields.mjs";
 import { shownName, shownPath } from "../records/mask.mjs";
-import { recordsIn } from "../records/records.mjs";
+import { emptyListIn, recordsIn } from "../records/records.mjs";
 
 const readyNames = Object.keys(READY).join(", ");
 
@@ -77,7 +77,8 @@ const GUIDE = [
   `The key never goes in the chat. Never write these variables for the user. ${KEEP_OUT}`,
   '5. Call this tool with action "test", the name, and a small "path" (or "query"): ' +
   "it shows the fields with masked values, and where the mark of the next page is. " +
-  "Correct the door until the test works.",
+  "Correct the door until the test works. The test sends a GET: for a door with POST rules only, run " +
+  "this in its place: `const a = await sources.NAME.post(path, body); result = describe(a.data)`.",
   "6. Give the user three questions that they can ask now.",
 ].join("\n");
 
@@ -100,13 +101,16 @@ async function add({ door, name }) {
   if (door === undefined && !Object.hasOwn(READY, name)) {
     throw new Error(`Give "door", or the "name" of a door that is ready: ${readyNames}.`);
   }
-  const saved = files.save(door ?? READY[name]);
+  const given = door ?? READY[name], old = files.list().find((one) => one.name === given?.name);
+  const saved = files.save(given);
+  const isOther = old && await pass(old) !== await pass(saved);
+  const went = isOther ? `It replaced a door of the same name. The old one: ${mustRead(old)}\n` : "";
   if (await isOpen(saved)) {
-    return `The door "${saved.name}" is saved, and it is open: the user already allowed its pass. ` +
+    return went + `The door "${saved.name}" is saved, and it is open: the user already allowed its pass. ` +
       `Nothing more to ask the user. ${mustRead(saved)} ` +
       `Test it: action "test", name "${saved.name}", and a small ${saved.url ? '"path"' : '"query"'}.`;
   }
-  return [
+  return went + [
     `The door "${saved.name}" is saved, and it is closed. Only the user can open it. ` +
     `Tell the user to put this in ${ENVIRONMENT}, and to start the agent again:`,
     ...(saved.key ? [`- ${saved.key.env}: the key. It never goes in the chat.`] : []),
@@ -129,6 +133,8 @@ function otherAnswer(name, body) {
   } else if (typeof body === "string") {
     what = `The answer is a text of ${count(body.length)} characters.`;
   }
+  const none = emptyListIn(body), where = none && shownPath(none.path);
+  if (none) what += ` "${where}" is an empty list: with no record there yet, the door can be right.`;
   return `The door "${name}" answered, but sievebox found no list of records. ${what}`;
 }
 

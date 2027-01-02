@@ -2,6 +2,7 @@
 // it trusts a number.
 import { count } from "../lib/numbers.mjs";
 import { clip, plural } from "../lib/text.mjs";
+import { shownPath } from "../records/mask.mjs";
 
 /**
  * `tables`: the saved records that the script got. `tallies`: what the desk counted for each door. `code`:
@@ -37,6 +38,7 @@ function noteOfTable([name, table]) {
     notes.push(`the source gives a total of ${count(maybe)}: if it counts records, the list is NOT COMPLETE`);
   }
   if (isFull) notes.push("the last call returned a full page: there may be more records");
+  if (table.isOn) notes.push("NOT COMPLETE: the source did not finish its work: call the connector again");
   if (isPart) notes.push("THE SOURCE GAVE AN ERROR beside these records: some of them can be missing");
   if (age > 6e5) notes.push(`saved ${ago(age)}: call the connector again if the data can change`);
   return notes.join(", ");
@@ -47,32 +49,54 @@ const COMMON = /^(\d+|true|false|\w{0,3})$/;
 
 /**
  * The name of a list: its path and its filters. A script can build them from a record. So a part shows only
- * when it stands in the code of the script: the agent wrote it. A common one must stand there in its place:
- * after a "/", or after the name of its filter. Each other part shows as "...".
+ * when it stands in the code of the script: the agent wrote it. A common one must stand there in quotes, or in its
+ * place: after a "/", or after the name of its filter. Each other part shows as "...". `at`: where this list stands in
+ * an answer that holds several ones.
  */
-function nameOf({ path, filters }, code) {
+function nameOf({ path, filters, at }, code) {
   const bare = code.replace(/[\s"'`]/g, "").replaceAll("=", ":"); // { status: "won" } is {status:won}
-  const isWritten = (part, before) => COMMON.test(part) ? bare.includes(before + part) : code.includes(part);
+  const isQuoted = (part) => ['"', "'", "`"].some((mark) => code.includes(mark + part + mark));
+  const isWritten = (part, before) =>
+    COMMON.test(part) ? bare.includes(before + part) || (part && isQuoted(part)) : code.includes(part);
   const told = (text, sign, before) =>
     text.split(sign).map((part) => isWritten(part, before) ? part : "...").join(sign);
   const pairOf = ([name, value]) =>
     `${told(name, ".", "")}=${told(value, "\n", `${name.split(".").at(-1)}:`)}`;
   const place = told(String(path), "/", "/"), said = filters.map(pairOf).join("&");
-  return clip(said ? `${place}?${said}` : place, 120, "...");
+  return (at ? `${shownPath(at)} of ` : "") + clip(said ? `${place}?${said}` : place, 120, "...");
 }
 
-function noteOfDoor([door, { answers, failed, talks, records, oldest, lists }], code) {
+function noteOfDoor([door, { answers, failed, talks, unread, undone, records, oldest, lists }], code) {
   const notes = [`${door}: ${count(records)} records in ${answers} answer${plural(answers)}`];
   if (failed) notes.push(`${count(failed)} question${plural(failed)} got an error`);
   if (talks) {
     notes.push(`${count(talks)} answer${plural(talks)} with no record, but a message or a text: check it`);
+  }
+  if (unread) {
+    notes.push(
+      `${count(unread)} answer${
+        plural(unread)
+      } in XML: this note counts no record there, so check the total and the ` +
+        "next page yourself",
+    );
+  }
+  if (undone.size) {
+    const names = [...undone.values()].slice(0, 3).map((one) => nameOf(one, code)).join(", ");
+    notes.push(`NOT COMPLETE: the source did not finish its work when it answered ${names}: ask it again`);
   }
   if (oldest) notes.push(`some from the memory of ${ago(Date.now() - oldest)}`);
   const all = [...lists.values()].map((list) => ({ ...list, name: nameOf(list, code) }));
   const namesOf = (isOne) => [...new Set(all.filter(isOne).map(({ name }) => name))].slice(0, 3).join(", ");
   const unfinished = namesOf(({ goesOn }) => goesOn), again = namesOf(({ isAgain }) => isAgain);
   const full = namesOf(({ isFull }) => isFull), part = namesOf(({ isPart }) => isPart);
+  const holes = namesOf(({ hasHole }) => hasHole);
   if (unfinished) notes.push(`NOT COMPLETE: the last answer of ${unfinished} said that more pages exist`);
+  if (holes) {
+    notes.push(
+      `NOT COMPLETE: some records of ${holes} are missing between two pages: the source can give fewer records than ` +
+        "the script asks for",
+    );
+  }
   if (again) notes.push(`SOME RECORDS COME TWICE: ${again} gave the same page for two page numbers`);
   for (const { name, twice } of all.filter((list) => list.twice).slice(0, 3)) {
     notes.push(

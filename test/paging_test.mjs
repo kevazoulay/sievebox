@@ -105,12 +105,18 @@ test("two searches never share a table: the name of an argument proves nothing",
     "an address that is a filter": [{ landing_page: "https://shop.test/list?page=1" }, {
       landing_page: "https://shop.test/list?page=2",
     }],
+    "what has no owner, then everything": [{ owner: "" }, { page: 2 }],
+    "what has no owner, in another form": [{ owner: null }, { page: 2 }],
     "a person, after everybody": [{}, { from: 101 }],
     "person 300, after everybody": [{ limit: 100 }, { limit: 100, from: 300 }],
     "two people": [{ limit: 100, from: 100 }, { limit: 100, from: 200 }],
     "two people, and the number of the page": [{ from: 0, page: 1 }, { from: 100, page: 1 }],
     "the second record, after the first page": [{}, { start: 1 }],
     "an offset that leaves out one record": [{ limit: 100 }, { limit: 100, offset: 101 }],
+    "two queries in one": [
+      { query: "(SELECT id FROM a) UNION (SELECT id FROM b LIMIT 100 OFFSET 0)" },
+      { query: "(SELECT id FROM a) UNION (SELECT id FROM b LIMIT 100 OFFSET 100)" },
+    ],
     // these signs stand in a text or in a name: they start no comment
     ...Object.fromEntries(
       [["'", "'"], ['"', '"'], ["`", "`"], ["[", "]"], ["$$", "$$"], ["q'[Quaxe's ", "]'"]].map(
@@ -601,6 +607,12 @@ test("a page joins its table with a number that goes on", async () => {
     "a query in brackets": [{ query: "(SELECT Id FROM Deal) LIMIT 100" }, {
       query: "(SELECT Id FROM Deal) LIMIT 100 OFFSET 100",
     }],
+    "a query in brackets, with its page": [
+      { query: "(SELECT lower(Id) FROM Deal LIMIT 100 OFFSET 0)" },
+      { query: "(SELECT lower(Id) FROM Deal LIMIT 100 OFFSET 100);" },
+    ],
+    "what has no owner": [{ owner: "", page: 1 }, { owner: "", page: 2 }],
+    "a cursor that is empty on the first page": [{ cursor: "", page: 1 }, { page: 2 }],
     "a query with LIMIT offset, count": [
       query("LIMIT 0, 100"),
       query("LIMIT 100, 100"),

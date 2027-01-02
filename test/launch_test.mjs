@@ -2,9 +2,11 @@
 import {
   blocks,
   fresh,
+  has,
   hook,
   HOOKS,
   MCP,
+  McpProgram,
   ok,
   PAGES,
   rawHook,
@@ -152,6 +154,8 @@ test("the server speaks MCP, and a bad message does not stop it", async () => {
       typeof tool.annotations.readOnlyHint === "boolean"
     ),
   );
+  // a script that waits for a source must know that the desk remembers
+  has(tools[0].description, "the same one for ten minutes", "{ fresh: true }");
   // Claude Code loads them when Claude needs them. Other agents read them in each session
   ok(JSON.stringify(tools).length < 4200, `the tools have ${JSON.stringify(tools).length} characters`);
   for (
@@ -193,6 +197,11 @@ test("the manifest, the marketplace and the files agree", () => {
     /^\d+\.\d+\.\d+$/.test(plugin.version) && plugin.license === "MIT" &&
       readFile("LICENSE").startsWith("MIT License"),
   );
+  // YAML takes no ": " in a text with no quotes: GitHub then shows an error on the page of the skill
+  for (const name of ["add", "stats"]) {
+    const [, about] = /^description: (.*)$/m.exec(readFile(`skills/${name}/SKILL.md`));
+    ok(/^".*"$/.test(about) || !about.includes(": "), about);
+  }
   const skill = readFile("skills/stats/SKILL.md"),
     cardCode = readFile("src/cards/card.mjs");
   ok(
@@ -247,6 +256,16 @@ test("the server lives when its data folder disappears", async () => {
     stderr: "null",
   }).output();
   same([status, new TextDecoder().decode(stdout).trim()], [0, "it beats again"]);
+  // Codex and OpenCode start it inside that folder. No program starts from a folder that is gone.
+  const store = `${data}/store`;
+  const launched = new McpProgram("/bin/sh", [`${ROOT}/sievebox.sh`], {
+    clearEnv: true,
+    env: { PATH: Deno.env.get("PATH"), HOME: store, SIEVEBOX_DATA: store },
+  });
+  await launched.ask("initialize", {});
+  Deno.removeSync(store, { recursive: true });
+  same(await launched.call("run", { code: "result = 6 * 7" }), "42");
+  await launched.close();
 });
 
 test("the tests of the lab are skipped on a machine that has no Docker", async () => {

@@ -2,8 +2,9 @@
 import { clean, cleanAll, formsOf, isTooShort, SHORTEST } from "../guards/key.mjs";
 import { pairsOf } from "../guards/params.mjs";
 import { env, ENVIRONMENT, KEEP_OUT } from "../lib/env.mjs";
-import { json } from "../lib/json.mjs";
+import { json, plain } from "../lib/json.mjs";
 import { sleep } from "../lib/time.mjs";
+import { hasMore, total } from "../records/around.mjs";
 import { linkIn } from "../records/link.mjs";
 import { MOST, MOST_TEXT, quoted, tooBig } from "./limits.mjs";
 
@@ -112,7 +113,8 @@ function namesNext(header) {
     : undefined;
 }
 
-const TOTAL = /^(x-)?((wp|pagination|paging|result|list)-)?total(-(count|results|records|items|elements))?$/;
+const TOTAL =
+  /^(x-)?((wp|pw|pagination|paging|result|list)-)?total(-(count|results|records|items|elements))?$/;
 /** The number of the records, when a header says it: X-Total-Count: 250, or Content-Range: 0-99/250. */
 function totalIn(headers) {
   const named = [...headers].find(([name, text]) => TOTAL.test(name) && /^\d+$/.test(text))?.[1];
@@ -121,9 +123,31 @@ function totalIn(headers) {
 }
 
 /**
+ * What the headers say: if a next page exists (`more`), and how many records there are (`total`). Their names are read as
+ * those of an answer, without the "x-" before them: x-next-page, x-ms-continuationtoken. And ASP.NET puts an object in
+ * one of them: X-Pagination: {"totalCount": 250, "hasNext": true}. Undefined: they say nothing.
+ */
+function signsIn(headers) {
+  const facts = {}, held = {};
+  for (const [name, text] of headers) {
+    const inner = /pag/i.test(name) ? json(text)?.[0] : null;
+    if (plain(inner)) Object.assign(held, inner);
+    else facts[name.replace(/^x-(ms-)?/, "")] = text;
+  }
+  const { more, isEnd } = hasMore({ ...facts, ...held });
+  return {
+    more: namesNext(headers.get("link")) ?? (more || isEnd ? more : undefined),
+    total: totalIn(headers) ?? total(held, []).count,
+  };
+}
+
+/** Nothing in XML says which tags are the records. The source says that it is XML, in a header or in the first line. */
+const isXml = (headers, text) => /[/+]xml\b/i.test(headers.get("content-type")) || /^\s*<\?xml\b/i.test(text);
+
+/**
  * A question to an API. The answer comes back as JSON, with no key in it. Some sources give only their records, and
- * say in the headers if a next page exists (`more`), and how many records there are (`total`). Nothing else of the
- * headers leaves the door: an address there can hold the key.
+ * speak of the next page in the headers. Nothing else of the headers leaves the door: an address there can hold the
+ * key. `isLate`: the source says that it took the question, and can answer it later.
  */
 export async function askApi(door, question) {
   const secret = door.key ? env(door.key.env).trim() : null;
@@ -143,6 +167,7 @@ export async function askApi(door, question) {
   }
   const text = await textOf(answer);
   if (text === null) return tooBig(door, "a smaller page, or fewer fields");
+  const signs = { ...signsIn(answer.headers), ...(answer.status === 202 ? { isLate: true } : {}) };
   // The key goes before each cut: a cut in the middle of the key would leave a part of it.
   const read = json(text);
   if (!read) {
@@ -150,9 +175,9 @@ export async function askApi(door, question) {
     if (!answer.ok) return failed(answer, said);
     // A part of a text looks like the whole text: a CSV would only lose its last rows.
     if (said.length > MOST_TEXT) return tooBig(door, "a smaller page, or an answer in JSON", MOST_TEXT);
-    return { body: said };
+    return { body: said, ...signs, ...(isXml(answer.headers, text) ? { isXml: true } : {}) };
   }
   const body = cleanAll(read[0], forms);
   if (!answer.ok) return failed(answer, clean(JSON.stringify(body), forms));
-  return { body, more: namesNext(answer.headers.get("link")), total: totalIn(answer.headers) };
+  return { body, ...signs };
 }

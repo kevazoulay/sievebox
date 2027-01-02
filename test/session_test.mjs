@@ -119,6 +119,9 @@ test("stats says what happened, and why a result was left alone", () =>
       "- docs read: 13,000 characters, left alone: not a list of records",
     );
     same(leaks(Deno.readTextFileSync(`${data}/log.jsonl`)), []);
+    const before = await server.call("stats", {});
+    await server.run([], "result = 'x'.repeat(9000)"); // it reads no table: no connector result stayed out
+    same(await server.call("stats", {}), before);
   }));
 
 test("the log becomes shorter, and a line that another hook adds meanwhile stays", async () => {

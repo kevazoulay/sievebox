@@ -82,9 +82,12 @@ const TAILS = [
 
 // What stands in a text: `text` is the rest of it, and `parts` the arguments.
 
+// A whole query in brackets: (select ... limit 10). Inside, a bracket can hold words only, such as count(id).
+const IN_BRACKETS = /^\( ?([^()]*(?:\([^()]*\)[^()]*)*)\) ?;?$/;
 /** A query without its tail: `limit` and `offset` are texts, or undefined. */
 function cutTail(query) {
-  const text = query.replace(/\s+/g, " ").trim(); // also because a long run of spaces would take the forms minutes
+  const line = query.replace(/\s+/g, " ").trim(); // also because a long run of spaces would take the forms minutes
+  const text = IN_BRACKETS.exec(line)?.[1].trimEnd() ?? line;
   const found = TAILS.map((form) => form.exec(text)).find(Boolean);
   if (!found) {
     return { text, parts: { limit: /^[ (]*select (?:distinct )?top ?\(? ?(\d+)/i.exec(text)?.[1] } };
@@ -211,6 +214,12 @@ export const isScroll = (x) =>
 /** A query that sets its own LIMIT: "done" then only says that this slice is whole. */
 export const hasOwnLimit = (args) => [...flat(args).keys()].some((key) => key.endsWith(" limit"));
 
+/** A name that sievebox does not know can hold the size of a page: "rows_per_page", "limit_page_length". */
+const isLikeSize = (name) =>
+  /limit|size|perpage|(?<!ac|dis)count(?!r)|rows|records|results|items|entries|lines|length|^(max|num)$/
+    .test(name) &&
+  !/min|hour|day|week|month|year|id$|(?<!per)page(num|no|number)?$/.test(name);
+
 /** The number of records that a call asks for, or null if it does not say it. `n`: the number that came. */
 export function sizeOf(flatArgs, n) {
   const sizes = [...flatArgs.values()].filter((arg) => arg.top && isSize(arg));
@@ -220,11 +229,13 @@ export function sizeOf(flatArgs, n) {
 
 /**
  * Does a call ask for this number of records? The size can also stand in the text of a query, or deep in a body:
- * "(first: 50)", { requests: [{ limit: 50 }] }.
+ * "(first: 50)", { requests: [{ limit: 50 }] }. A small number can be equal to it by chance.
  */
 export function asksFor(args, n) {
   const text = JSON.stringify(args).replaceAll("\\", "");
   const named = [...text.matchAll(/(?<![\w$[\]-])([\w$[\]-]{3,40})"?[\s:=(]+"?(\d{1,7})\b/g)];
   return [...flat(args).values()].some((arg) => isSize(arg) && Number(arg.v) === n) ||
-    named.some(([, name, v]) => Number(v) === n && SIZE.has(norm(name)));
+    named.some(([, name, v]) =>
+      Number(v) === n && (SIZE.has(norm(name)) || (n >= 10 && isLikeSize(norm(name))))
+    );
 }

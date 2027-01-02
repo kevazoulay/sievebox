@@ -9,22 +9,24 @@ import { canBeId, ID_NAMES, isErrorName } from "./records.mjs";
 const lastOf = (path) => path.split(".").at(-1).replace(/^(@|\w+:)/, "").replaceAll("-", "_");
 const parentOf = (path) => path.split(".").slice(0, -1).join(".");
 const last2 = (path) => path.split(".").slice(-2).join(".").replaceAll("-", "_"); // has-more
+/** The path of another name that stands beside this one. */
+const besideOf = (path, name) => [parentOf(path), name].filter(Boolean).join(".");
 const depthOf = (path) => path.split(".").length;
 
 // ---------------------------------------------------------------- the next page
 
 // The names that sources give to the mark of their next page: a cursor, a link, the next offset.
 const MARKS =
-  "cursor token page (page|records?|results?|collection)_?(token|cursor|ur[il]|href|link|number) " +
-  "start_?(at|index)? offset skip from ur[il] href link marker batch continuation_?token";
+  "cursor token key page (page|records?|results?|collection)_?(token|cursor|key|ur[il]|href|link|number|offset) " +
+  "start_?(at|index)? offset skip from ur[il] href link marker batch range continuation_?token";
 const NEXT = new RegExp(
   String.raw`(next_?(${MARKS.replaceAll(" ", "|")})|next\.((starting_?)?after|href|link|url)` +
-    String.raw`|(^|\.)(_*next|more_\w+_url)|continue)$`,
+    String.raw`|(^|\.)(_*next|more_\w+_url)|continue|resumption_?token)$`,
   "i",
 );
 const OFFSET = /(^|\.)(offset|data\.after)$/i; // a cursor when it is a text, as in Airtable and in Reddit
 // no "next" in the name: it can also be the mark of this page
-const BARE = /(^|\.)\$?(cursor|bookmark|continuation|(page|skip|continuation)_?token)$/i;
+const BARE = /(^|\.)\$?(cursor|bookmark|continuation|page_?key|(page|skip|continuation)_?token)$/i;
 const END_CURSOR = /((end|after)_?cursor|cursors\.after|scroll_?(id|param))$/i;
 const SAYS_MORE = new RegExp(
   String
@@ -33,7 +35,8 @@ const SAYS_MORE = new RegExp(
   "i",
 );
 const SAYS_END = /((^|\.)(is_?last(_?page)?|last_?page)|end_?of_?(stream|records|results|list|data))$/i;
-const IS_CUT = /(truncated|incomplete_results)$/i, IS_DONE = /(^|\.)(done|last)$/i;
+const IS_LAST = /(^|\.)is_?last(_?page)?$/i; // "last_page: 7" counts the pages
+const IS_CUT = /(truncated|incomplete_?(results|search)|search_cutoff)$/i, IS_DONE = /(^|\.)(done|last)$/i;
 const DYNAMO_KEY = /(^|\.)LastEvaluatedKey\./i;
 
 /** Is this fact the mark of the next page? The cursor of the end of a page is one too, and a text "offset". */
@@ -68,15 +71,20 @@ export function edgesOf(rows) {
 //   bare    a "cursor" can also be the mark of this page.
 const KINDS = ["flag", "cursor", "pages", "state", "number", "end", "bare"];
 const state = (more) => ({ kind: more ? "flag" : "state", more });
+/** True or false, also as a text: XML and a header have no other form. Undefined: another value. */
+const flagOf = (v) => /^(true|yes|y)$/i.test(v) || (/^(false|no|n)$/i.test(v) ? false : undefined);
 
 /** What one fact says of a next page: the kind of the sign, and if there is more. */
-function signOf(path, v) {
-  const name = last2(path);
-  if (typeof v === "boolean") {
-    if (SAYS_MORE.test(name)) return { kind: "flag", more: v };
-    if (SAYS_END.test(name)) return { kind: "flag", more: !v };
-    if (IS_CUT.test(name)) return state(v);
-    if (IS_DONE.test(name)) return state(!v);
+function signOf(path, v, facts) {
+  const name = last2(path), left = numberIn(v), isCut = IS_CUT.test(name);
+  const saysMore = SAYS_MORE.test(name) || (left >= 0 && isLeft(path, facts));
+  // a number can say it too: has_next: 1, remaining: 213, and rows_truncated: 2000 in Metabase
+  const flag = flagOf(v) ?? (left >= 0 && (saysMore || isCut || IS_LAST.test(name)) ? left > 0 : undefined);
+  if (flag !== undefined) {
+    if (saysMore) return { kind: "flag", more: flag };
+    if (isCut) return state(flag);
+    if (SAYS_END.test(name)) return { kind: "flag", more: !flag };
+    if (IS_DONE.test(name)) return state(!flag);
   }
   // "offset" is a cursor when it is a text with a letter: not "100", and not "+01:00" of a time zone
   const isText = typeof v === "string" && OFFSET.test(name) && /[a-z]/i.test(v);
@@ -94,13 +102,15 @@ function signOf(path, v) {
  * list ends here. To say nothing more of a next page is not enough, and "truncated: false" can speak of a text.
  */
 export function hasMore(facts) {
-  const signs = Object.entries(facts).map(([path, v]) => ({ ...signOf(path, v), depth: depthOf(path) }))
+  const signs = Object.entries(facts).map(([path, v]) => ({
+    ...signOf(path, v, facts),
+    depth: depthOf(path),
+  }))
     .filter(({ kind }) => kind);
   const page = factOf(facts, "page", "currentpage");
   const pages = factOf(facts, "totalpages", "totalpage", "pagecount", "lastpage", "pages");
-  if (Number.isInteger(page.v) && Number.isInteger(pages.v)) {
-    signs.push({ kind: "pages", more: page.v < pages.v, depth: pages.depth });
-  }
+  const [at, last] = [page, pages].map(({ v }) => numberIn(v));
+  if (at >= 0 && last >= 0) signs.push({ kind: "pages", more: at < last, depth: pages.depth });
   // A flag that says "end" under a mark of a next page speaks of something else, such as the values of a filter.
   const isMarkOfNext = ({ kind, more }) => more && ["cursor", "pages", "number"].includes(kind);
   const top = signs.filter(isMarkOfNext).reduce((least, { depth }) => Math.min(least, depth), Infinity);
@@ -136,14 +146,31 @@ const COUNT = new RegExp(
   "i",
 );
 const MONEY = /(amount|subtotal|tax|vat|price|balance|currency|paid|due)$/i;
+const LEFT = new RegExp(`^(remaining_?${THINGS}(_?count)?|${THINGS}_?remaining)$`, "i");
+
+/** A whole number, also as a text: "250" or "1,250". If not, -1. */
+const numberIn = (v) => /^(\d+|\d{1,3}(,\d{3})+)$/.test(v) ? Number(String(v).replaceAll(",", "")) : -1;
+
+/** Does this fact count the records that are left? A bare "remaining" can count questions: Bubble gives a count beside it. */
+const isLeft = (path, facts) =>
+  LEFT.test(lastOf(path)) ||
+  (/^remaining$/i.test(lastOf(path)) && Object.hasOwn(facts, besideOf(path, "count")) &&
+    !Object.hasOwn(facts, besideOf(path, "limit")));
 
 /**
- * The number of records that the source says it has: `count`. A bare "total" can be an amount too. Then it is
- * `maybe`, and Claude is told so. The same for an estimate, and for one that is bigger than the count beside it.
+ * Is this total a minimum? Elasticsearch stops to count at 10,000 and then says "gte" beside it. Solr can do the same:
+ * numFoundExact: false.
+ */
+const isMinimum = (path, facts) =>
+  facts[besideOf(path, "relation")] === "gte" || facts[`${path}Exact`] === false;
+
+/**
+ * The number of records that the source says it has: `count`. `isLeast`: it has as many, or more. A bare "total" can be
+ * an amount too. Then it is `maybe`, and Claude is told so. The same for an estimate, and for one that is bigger than
+ * the count beside it.
  */
 export function total(facts, rows) {
-  const numbers = Object.entries(facts)
-    .map(([path, fact]) => ({ path, v: /^\d+$/.test(fact) ? Number(fact) : -1 })) // it can come as a text
+  const numbers = Object.entries(facts).map(([path, fact]) => ({ path, v: numberIn(fact) }))
     .filter(({ v }) => v >= rows.length);
   // The most exact name wins: a bare "total" can also be an amount, or the parts of a search engine. The facts come
   // from the nearest to the farthest: a count beside the list wins over a bare total that stands deeper.
@@ -157,36 +184,40 @@ export function total(facts, rows) {
   // In Pixabay, "total" counts every image, and "totalHits" counts those that it gives: 500 at most.
   const isBigger = bare?.v > v && parentOf(bare.path) === parentOf(path) &&
     !canBeAmount(bare.path, bare.v, facts, rows);
-  return { count: v, maybe: isBigger ? bare.v : null };
+  return { count: v, maybe: isBigger ? bare.v : null, isLeast: isMinimum(path, facts) };
 }
 
+/** Does this fact count records? */
+const counts = ([path, v]) =>
+  numberIn(v) >= 0 && (isTotal(path) || [COUNT, ESTIMATE].some((names) => names.test(lastOf(path))));
 /** Does the source count no record at all? */
 export const saysNone = (facts) =>
-  Object.entries(facts).some(([path, v]) =>
-    String(v) === "0" && (isTotal(path) || [COUNT, ESTIMATE].some((names) => names.test(lastOf(path))))
-  );
+  Object.entries(facts).some((fact) => counts(fact) && String(fact[1]) === "0");
+/** Do these facts speak of a list: how many records it has, or if there are more? */
+export const speaksOfList = (facts) => Object.entries(facts).some(counts) || hasMore(facts).more !== null;
 
+/** A total such as 5,000 or 10,000 can be a cap: once as many records came, it says nothing of the others. */
+export const isRound = (total) => total % 1000 === 0;
 /**
  * Did as many records come as the source counts? A total that is not bigger than any page counts one page, and a
- * round one can be a cap, such as 5,000 or 10,000: they say nothing of the list. `sizes`: the number of records of
- * each page.
+ * round one can be a cap: they say nothing of the list. `sizes`: the number of records of each page.
  */
 export const isReached = (total, records, sizes) =>
-  records === total && total % 1000 !== 0 && sizes.some((size) => size < total);
+  records === total && !isRound(total) && sizes.some((size) => size < total);
 
 /** Did more records come than the source counts? Then some of them came twice. */
 export const isPassed = (total, records, sizes) =>
-  records > total && total % 1000 !== 0 && sizes.every((size) => size < total);
+  records > total && !isRound(total) && sizes.every((size) => size < total);
 
 const TIME = /(time|timing|duration|latency)\w*\.total$/i; // milliseconds
 const isBare = (path) => /^total$/i.test(lastOf(path)) && !TIME.test(path);
-const isTotal = (path) => (TOTAL.test(lastOf(path)) && !TIME.test(path)) || /(^|\.)total\.value$/i.test(path);
+const isTotal = (path) =>
+  (TOTAL.test(lastOf(path)) && !TIME.test(path)) ||
+  /(^|\.)(total\.value|pagination\.totalAvailable)$/i.test(path);
 
 /** A "count" beside a "start" is the size of a page, and not a number of records. */
-function isCount(path, facts) {
-  const start = [parentOf(path), "start"].filter(Boolean).join(".");
-  return COUNT.test(lastOf(path)) && !(lastOf(path) === "count" && Object.hasOwn(facts, start));
-}
+const isCount = (path, facts) =>
+  COUNT.test(lastOf(path)) && !(lastOf(path) === "count" && Object.hasOwn(facts, besideOf(path, "start")));
 
 /** A bare "total" with a money fact beside it, or that is the sum of a field of the records. */
 function canBeAmount(path, v, facts, rows) {
@@ -259,9 +290,12 @@ export function isTroubled(facts) {
 export const holds = (value) =>
   Boolean(value) && (typeof value !== "object" || Object.keys(value).length > 0);
 
-/** The same for a whole answer, by its first names. One of them can hold a list, and the facts have no list. */
+/**
+ * The same for a whole answer, by its first names. One of them can hold a list, and the facts have no list. Overpass
+ * gives what it found before its time ended, with { remark: "runtime error: Query timed out" }.
+ */
 const holdsError = (body) =>
-  body.success === false || body.ok === false ||
+  body.success === false || body.ok === false || /^runtime error:/.test(body.remark) ||
   Object.entries(body).some(([name, x]) => isErrorName(name) && holds(x) && !isFine(x));
 const OWN_ID = /^(_?id|uuid|guid|[gsu]id|sha)$/i;
 /** A thing, such as a job, has an id, and its error is its own. JSON-RPC gives an id too. */
@@ -272,8 +306,11 @@ function givesCode(body) {
   const all = Object.entries(body), isCode = (name) => /^err(or)?(code|no)$/.test(norm(name));
   return !isThing(body) && !all.some(isWell) && all.some(([name, x]) => isCode(name) && holds(x));
 }
+// The last ones are those of Google Maps, such as OVER_QUERY_LIMIT.
+const FAILED =
+  /^(error|fail(ed|ure)?|over_\w+_limit|max_\w+_exceeded|invalid_request|request_denied|unknown_error)$/i;
 export const saysError = (body) =>
-  plain(body) && (holdsError(body) || /^(error|fail(ed|ure)?)$/i.test(body.status) || givesCode(body));
+  plain(body) && (holdsError(body) || FAILED.test(body.status) || givesCode(body));
 
 const TALK = /^(message|msg|detail|warnings?|err(or)?(msg|messages?))$/;
 /** One text or more: a message. An object in "message" is data, as in Crossref. */
@@ -306,6 +343,14 @@ export function onlyTalks(body, facts) {
 }
 
 /**
+ * Did the time of the source end, or does it still work? Datadog says "timeout", Elasticsearch "is_partial", and Solr
+ * "partialResults". The time of a thing, such as a build, is its own.
+ */
+const isCutShort = (x) =>
+  x?.timed_out === true || x?.is_partial === true || x?._shards?.failed > 0 ||
+  Boolean(x?.responseHeader?.partialResults) ||
+  (/^time(d_?)?out$/i.test(x?.status) && !isThing(x));
+/**
  * Does an error stand beside these records, or beside what holds them? GraphQL gives what it could read, and
  * Elasticsearch what its other parts hold: some records can be missing. `path`: where the records are. They can be
  * errors themselves, and a number only counts some.
@@ -313,7 +358,6 @@ export function onlyTalks(body, facts) {
 export function isPart(body, [name, ...path]) {
   if (!plain(body)) return false;
   const beside = Object.entries(body).filter(([key, x]) => key !== name && typeof x !== "number");
-  const isWrong = holdsError(Object.fromEntries(beside)) || body.timed_out === true ||
-    body._shards?.failed > 0;
-  return isWrong || isPart(unpacked(body[name]), path);
+  return holdsError(Object.fromEntries(beside)) || [body, body.meta].some(isCutShort) ||
+    isPart(unpacked(body[name]), path);
 }

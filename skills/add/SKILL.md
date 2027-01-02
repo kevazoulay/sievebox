@@ -1,5 +1,5 @@
 ---
-description: Adds a source that sievebox scripts can read: an API or a database. Use when the user wants to add, connect or set up a source for sievebox.
+description: "Adds a source that sievebox scripts can read: an API or a database. Use when the user wants to add, connect or set up a source for sievebox."
 ---
 
 Add this source to sievebox: $ARGUMENTS

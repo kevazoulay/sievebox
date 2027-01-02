@@ -30,7 +30,7 @@ const ROW = new Set([ // these count records
 const VAGUE = new Set(["from", "after"]);
 // An argument that turns the page has one of these in its name.
 const TURNS =
-  /cursor|token|after|before|until|offset|page|start|skip|next|marker|continu|scroll|bookmark|from|url|link/;
+  /cursor|token|after|before|until|offset|page|paginat|start|skip|next|marker|continu|scroll|bookmark|from|url|link/;
 // These names can only be a cursor. So a table can also start in the middle with one of them.
 const CURSOR = new Set([
   ..."cursor pagecursor startcursor nextcursor startingafter endingbefore bookmark".split(" "),
@@ -153,8 +153,15 @@ const isSaid = ({ text, parts }, { name, v }) =>
     })
   );
 
-/** What an argument says. A page that is null is no page yet, but { owner: null } can ask for what has no owner. */
-const saidIn = (arg) => textOf(arg?.v === null && isOfPage(arg.name) ? "" : arg?.v);
+/**
+ * What an argument says. A page that is null or empty is no page yet, but { owner: null } and { owner: "" } can ask for
+ * what has no owner.
+ */
+function saidIn(arg) {
+  if (arg?.v === undefined) return "";
+  const isBlank = arg.v === null || arg.v === "";
+  return isBlank ? isOfPage(arg.name) ? "" : JSON.stringify(arg.v) : textOf(arg.v);
+}
 
 /**
  * The arguments that differ between two calls, now and then. The size of a page can change on the way, and a size
@@ -266,23 +273,30 @@ function isSureFrom(table, call, key, { from, to }) {
 
 /**
  * What a call reads. `filters`: its arguments as they are sent, without those that turn the page. `order`: the
- * number of its page, or its offset; null when it gives none. `known`: the marks that the source gave for its next
- * pages (`marks`), and the ids of the last records of its pages (`ids`).
+ * number of its page, or its offset; null when it gives none. `unit`: what that number counts. `isBare`: no argument names
+ * a page. `known`: the marks that the source gave for its next pages (`marks`), and the ids of the last records of its
+ * pages (`ids`).
  * In a doubt an argument is a filter. Two lists are then counted apart, and a note can say "not complete" once
  * too much. To take two lists for one is worse: the end of the second one would hide that the first one has more.
  */
 export function listOf(args, known) {
   const mine = flat(args), filters = [];
-  let order = null;
+  let order = null, unit, hasMark = false;
   for (const [key, arg] of mine) {
     const isNumber = unitOf(arg) && isIndex(arg.v) && !isRange(arg.name, mine);
     // a number in these three can also be a person, some days or an id: only a mark makes it a place
-    if (isNumber && !["from", "after", "cursor"].includes(arg.name)) order = Number(arg.v);
-    else if (arg.v !== undefined && !turnsPage(arg, known) && !isFormat(arg)) {
-      filters.push([key, sentAs(arg.v)]);
-    }
+    if (isNumber && !["from", "after", "cursor"].includes(arg.name)) {
+      [order, unit] = [Number(arg.v), unitOf(arg)];
+    } else if (arg.v === undefined || isFormat(arg)) continue;
+    else if (!turnsPage(arg, known)) filters.push([key, sentAs(arg.v)]);
+    else if (!isSize(arg) && arg.v !== null && arg.v !== "") hasMark = true;
   }
-  return { filters: filters.sort(([a], [b]) => a < b ? -1 : 1), order };
+  return {
+    filters: filters.sort(([a], [b]) => a < b ? -1 : 1),
+    order,
+    unit,
+    isBare: order === null && !hasMark,
+  };
 }
 
 /** "format=json" filters nothing, and the link of a next page can add it or leave it out. */

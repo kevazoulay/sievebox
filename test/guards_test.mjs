@@ -463,6 +463,7 @@ const PATHS = [
       ["GET /%e0%80%ae%e0%80%ae/b", "a dot in a code of three bytes"],
       ["GET /a/.%09./b", "a tab between two dots"],
       ["GET /a%7f", "a character that nobody sees"],
+      ["GET /deals/caf\u00e9", "a letter that an address writes as a code"],
       ["POST /crm/batch%3f/search", "a ? in a code, in the place of a *"],
     ],
     allowed: ["GET /a%20b/c", "GET /deals/caf%C3%A9", "POST /crm/deals/search"],
@@ -599,6 +600,12 @@ const KEYS = [
     read: ["/v2/[key]/deals"],
   },
   {
+    what: "a web page",
+    key: SLASH_KEY,
+    said: ["Invalid key abcd/efgh&#x2B;ij==", "Invalid key abcd&#47;efgh&#43;ij&#061;&#x3d;"],
+    read: ["Invalid key [key]", "Invalid key [key]"],
+  },
+  {
     what: "an address in an address",
     key: SLASH_KEY,
     said: [encodeURIComponent(`k=${encodeURIComponent(SLASH_KEY)}`)],
@@ -636,6 +643,103 @@ const KEYS = [
     key: PAIR,
     said: `Basic ${btoa(PAIR)}`,
     read: "Basic [key]",
+  },
+  {
+    what: "the key in big letters, and in small ones",
+    key: "Ab12-cd34-Ef56",
+    said: ["bad key AB12-CD34-EF56", "bad key ab12-cd34-ef56"],
+    read: ["bad key [key]", "bad key [key]"],
+  },
+  {
+    what: "a key in base64, which is no basic pair",
+    key: "Bearer fake-0123456789",
+    said: [btoa("fake-0123456789"), btoa("Bearer fake-0123456789")],
+    read: ["[key]", "[key]"],
+  },
+  {
+    what: "a part of the key, longer than its half",
+    key: "fake-0123456789-abcdefghij",
+    said: ["bad key fake-0123456789-ab...", "bad key ...456789-abcdefghij", "account fake-0123456789"],
+    read: ["bad key [key]...", "bad key ...[key]", "account fake-0123456789"],
+  },
+  {
+    what: "a part of the key in big letters, and in an address",
+    key: "fake/0123456789/abcdefghij",
+    said: ["BAD KEY FAKE/0123456789/AB...", "/a?k=fake%2F0123456789%2Fab..."],
+    read: ["BAD KEY [key]...", "/a?k=[key]..."],
+  },
+  {
+    what: "a part of a basic pair in base64",
+    place: "basic",
+    key: PAIR,
+    said: `Basic ${btoa(PAIR).slice(0, 30)}...`,
+    read: "Basic [key]...",
+  },
+  {
+    what: "a part of a basic pair in base64, when its password is empty",
+    place: "basic",
+    key: "fake0123456789abcdefgh:",
+    said: `Basic ${btoa("fake0123456789abcdefgh:").slice(0, 24)}...`,
+    read: "Basic [key]...",
+  },
+  {
+    what: "a part of a password of letters",
+    place: "basic",
+    key: "reader:kodalemirupatose",
+    said: ["bad password kodalemirupat..."],
+    read: ["bad password [key]..."],
+  },
+  {
+    what: "a part of a password of letters and a number",
+    place: "basic",
+    key: "reader:qwzvktmx-rplbnhdj-42",
+    said: ["bad password qwzvktmx-rplbnh..."],
+    read: ["bad password [key]..."],
+  },
+  {
+    what: "the name of an account that stands in the key",
+    key: "acct-invented-company-eu1-9f8e7d6c5b",
+    said: ["account invented-company-eu1", "bad key acct-invented-company-eu1-9f..."],
+    read: ["account invented-company-eu1", "bad key [key]..."],
+  },
+  {
+    what: "a name that is a part of its password",
+    place: "basic",
+    key: "reader:invented-company-2026",
+    said: { name: "invented-company", again: "INVENTED-COMPANY", pass: "invented-company-20" },
+    read: { name: "invented-company", again: "INVENTED-COMPANY", pass: "[key]" },
+  },
+  {
+    what: "a key as the name of a basic pair",
+    place: "basic",
+    key: "fake-0123456789-abcdefghij:x",
+    said: [
+      "bad key FAKE-0123456789-ABCDEFGHIJ",
+      "bad key fake-0123456789-ab...",
+      btoa("fake-0123456789-abcdefghij"),
+    ],
+    read: ["bad key [key]", "bad key [key]...", "[key]"],
+  },
+  {
+    what: "a short key as the name of a pair",
+    place: "basic",
+    key: "fake-0123ab:x",
+    said: ["bad key FAKE-0123AB"],
+    read: ["bad key [key]"],
+  },
+  {
+    what: "a name that is also a word of the data",
+    place: "basic",
+    key: "marketing:an-invented-password",
+    said: { user: "marketing", team: "Marketing" },
+    read: { user: "[key]", team: "Marketing" },
+  },
+  {
+    what: "an email as the name of a pair",
+    place: "basic",
+    key: "ann@team.example:an-invented-password",
+    said: { email: "ann@team.example", pass: "an-invented-password" },
+    read: { email: "ann@team.example", pass: "[key]" },
   },
   {
     what: "base64 with no = at its end",
@@ -686,7 +790,7 @@ test("the longest form of a key goes first, and a text with no key does not chan
 
 test("a long run of the signs that a code starts with does not stop the guard of a key", () => {
   const forms = formsOf("/%abcd/efgh", "header"), from = Date.now();
-  for (const run of ["\\", "%25", "%", "/", "/%"].map((sign) => sign.repeat(1_000_000))) {
+  for (const run of ["\\", "%25", "%", "/", "/%", "&#x0", "0"].map((sign) => sign.repeat(1_000_000))) {
     same(clean(run, forms) === run, true);
   }
   ok(Date.now() - from < 3000, `it took ${Date.now() - from} ms`);
@@ -694,6 +798,7 @@ test("a long run of the signs that a code starts with does not stop the guard of
 
 test("a key under 8 characters is too short to keep out of an answer", () => {
   same([isTooShort("abc1234"), isTooShort("abcd1234")], [true, false]);
+  same(clean("abcd1234", formsOf("abcd1234", "header")), "[key]");
   // a short password would be taken out of the data
   same(clean("abc1234", formsOf("reader:abc1234", "basic")), "abc1234");
 });
@@ -715,6 +820,13 @@ const DOORS_REFUSED = [
   [{ ...API, url: "https://api.example.com?token=abc" }, "a key in the address"],
   [{ ...API, url: `https://${"a".repeat(200)}.example.com` }, "an address too long to read"],
   [{ ...API, key: { env: "k-real-secret", in: "bearer" } }, "the key itself in the place of its name"],
+  [{ ...API, key: { env: "CRM_TOKEN", in: "header" } }, "a key with no name for its header"],
+  [{ ...API, pages: { next: "a", send: "b", size: "c" } }, "a word that pages does not know"],
+  [{ ...API, headers: { a: "x".repeat(150), b: "x".repeat(150) } }, "headers too long to read"],
+  [
+    { name: "db", command: ["psql", "-h", "a".repeat(400), "-d", "b".repeat(400)] },
+    "a command too long to read",
+  ],
   [{ ...API, command: ["psql"] }, "an address and a command"],
   [{ ...API, pages: { next: "a.b" } }, "no way to send the next page"],
   // "about" goes to the agent at the start of each session: it must not look like another instruction.
@@ -734,6 +846,7 @@ const DOORS_REFUSED = [
   [{ ...API, read: ["GET /v2/**", "POST /**"] }, "a POST to every path, after an honest rule"],
   [{ ...API, read: ["POST /a/**"] }, "a POST to every path under a word"],
   [{ ...API, read: ["POST /v2/**"] }, "a POST to every path under a word"],
+  [{ ...API, read: ["POST /v2/**/search"] }, "a POST to every folder"],
   [{ ...API, read: ["POST /*"] }, "a POST that ends with *"],
   [{ ...API, read: ["POST /v3/*"] }, "a POST that ends with *"],
   [{ ...API, read: ["GET /v2/**", "POST /v2/*"] }, "a POST that ends with *"],
